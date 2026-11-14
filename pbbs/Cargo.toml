@@ -13,7 +13,8 @@ parlay  = { path = "../parlay/" }
 enhanced_rayon  = { path = "../enhanced_rayon/" }
 
 [features]
-default = ["mem_safe", "rng_ind_safe", "sng_ind_safe", "AW_safe"]
+default = ["mem_safe", "rng_ind_safe", "sng_ind_safe", "AW_safe", "sched-stats"]
+sched-stats = ["rayon/sched-stats"]
 
 synchronized = ["mem_safe", "rng_ind_safe", "sng_ind_atomic", "AW_safe"]
 interior_unsafe = ["mem_safe", "rng_ind_safe", "sng_ind_safe"]
@@ -25,6 +26,15 @@ sng_ind_unsafe = ["enhanced_rayon/sng_ind_unsafe", "parlay/sng_ind_unsafe"]
 sng_ind_atomic = ["enhanced_rayon/sng_ind_unsafe", "parlay/sng_ind_unsafe"]
 AW_safe = ["parlay/AW_safe"]
 mem_safe = ["parlay/mem_safe"]
+
+[dev-dependencies]
+serde_json = "1.0"
+
+[[test]]
+name = "timed_regions"
+path = "tests/timed_regions.rs"
+# Rayon resets must execute on the process's real main thread.
+harness = false
 
 
 # MIS
