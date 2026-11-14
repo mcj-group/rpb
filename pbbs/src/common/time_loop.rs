@@ -32,6 +32,10 @@ use parlay::Timer;
 /// Runs a function `runf` for `r` times and returns the mean time.
 /// Before each run, `initf` is called and after each run `endf` is called.
 /// `delay` is the minimum time of warm-up.
+/// With `sched-stats`, records one snapshot per measured computation as
+/// `<name>/iteration/<1-based index>`. Setup, warm-up, reporting and cleanup
+/// are excluded. Call from the process's main thread, outside a Rayon pool;
+/// `runf` must finish all of its parallel work before returning.
 pub fn time_loop<S, W, T>(
     name: &str,
     r: usize,
@@ -50,13 +54,31 @@ where
 
     t.start();
     while t.total_time() < delay { initf(); runf(); endf(); }
+    t.reset();
 
     ot.start();
-    for _ in 0..r {
+    for _iteration in 0..r {
         initf();
+        // Discard loading, warm-up, and work between measured iterations.
+        #[cfg(feature = "sched-stats")]
+        drop(rayon::sched_stats::snapshot_and_reset());
+
         t.start();
         runf();
-        t.next("");
+        let elapsed = t.stop();
+
+        // Capture before printing or cleanup, with all instrumentation calls
+        // outside the wall timer. The automatic exit snapshot remains separate.
+        #[cfg(feature = "sched-stats")]
+        {
+            let snapshots = rayon::sched_stats::snapshot_and_reset();
+            rayon::sched_stats::record_snapshots(
+                &snapshots,
+                &format!("{name}/iteration/{}", _iteration + 1),
+            ).expect("failed to record Rayon computation statistics");
+        }
+
+        t.report(elapsed, "");
         endf();
     }
     ot.stop();
