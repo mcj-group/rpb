@@ -110,7 +110,7 @@ pub fn integer_sort_r<T, F>(
     let n = inp.len();
     let cache_per_thread = 1000000usize;
     let sz = 2 * size_of::<T>() * n / cache_per_thread;
-    let base_bits = if sz > 0 { log2_up(sz) } else { 0 };
+    let base_bits = if sz > 0 { log2_up(sz + 1) } else { 0 };
     // keep between 8 and 13
     let base_bits = 8.max(13.min(base_bits));
     let return_offsets = num_buckets > 0;
@@ -211,6 +211,7 @@ pub fn integer_sort_<T, F>(
                 .map(|&k| get_key(k) as DefInt)
                 .max()
                 .unwrap() as usize
+            + 1
             );
     }
     integer_sort_r(inp, out, tmp, get_key, bits, num_buckets, 1.0)

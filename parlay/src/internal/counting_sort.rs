@@ -87,9 +87,13 @@ fn seq_write_down_<T: Copy, F: ToPrimitive>(
     keys: &[F],
     offsets: &mut [DefInt]
 ) {
+    // Offsets point at the end of each bucket and are filled downwards, so
+    // traverse the input backwards to keep the sort stable (required by LSD
+    // radix sort).
     inp
         .iter()
         .zip(keys.iter())
+        .rev()
         .for_each(|(i, k)| {
             let k = k.to_usize().unwrap();
             offsets[k] -= 1;
