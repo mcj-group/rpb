@@ -100,7 +100,7 @@ pub fn topology_from_triangles(
         triangs.set_len(m + 2 * extra_points);
     }
     let es_ptr = es.as_ptr() as usize;
-    triangs[..m].par_iter().enumerate().for_each(|(i, t)| {
+    triangs[..m].par_iter_mut().enumerate().for_each(|(i, t)| {
         for j in 0..3 {
             unsafe {
                 *(es_ptr as *mut Edge).add(3 * i + j) =
