@@ -43,20 +43,35 @@ pub(crate) fn fmt_f64(num: f64, precision: usize, exp_pad: usize) -> String {
     num
 }
 
+/// PBBS sequence file header for an element type (see PBBS common/IO.h and
+/// common/sequenceIO.h).
+pub(crate) trait PbbsSeqHeader {
+    const HEADER: &'static str;
+}
+
+macro_rules! impl_pbbs_seq_header {
+    ($header: literal, $($t: ty),*) => {
+        $(impl PbbsSeqHeader for $t { const HEADER: &'static str = $header; })*
+    };
+}
+
+impl_pbbs_seq_header!(
+    "sequenceInt",
+    u8, u16, u32, u64, usize, i8, i16, i32, i64, isize
+);
+impl_pbbs_seq_header!("sequenceDouble", f32, f64);
+
+/// Writes `s` in PBBS sequence format: a header line, then one element per
+/// line, newline-terminated.
 #[allow(dead_code)]
 pub(crate) fn write_slice_to_file_seq<T, F>(s: &[T], of: F)
 where
-    T: std::string::ToString,
+    T: std::string::ToString + PbbsSeqHeader,
     F: AsRef<std::path::Path>,
 {
-    let s: Vec<String> = s
-        .into_iter()
-        .map(T::to_string)
-        .collect();
-    fs::write(
-        of,
-        s.join("\n")
-    ).expect("cannot write to output");
+    let s = std::iter::once(T::HEADER.to_string()).chain(s.iter().map(|x| x.to_string())).collect::<Vec<_>>();
+
+    fs::write(of, s.join("\n")).expect("cannot write to output");
 }
 
 #[allow(dead_code)]

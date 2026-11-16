@@ -1,48 +1,60 @@
 [benchmarks.dedup]
 algorithm = "parhash"
-input = "${REPO_ROOT}/inputs/expt-500M" 
+input = "${REPO_ROOT}/inputs/expt-500M"
+small_input = "${REPO_ROOT}/small_inputs/expt-1M"
 
 [benchmarks.isort]
 algorithm = "parradix"
 input = "${REPO_ROOT}/inputs/expt-500M"
+small_input = "${REPO_ROOT}/small_inputs/expt-1M"
 
 [benchmarks.sort]
 algorithm = "sample"
 input = "${REPO_ROOT}/inputs/expt-1B"
+small_input = "${REPO_ROOT}/small_inputs/expt-1M"
 
 [benchmarks.hist]
 algorithm = "parallel"
 input = "${REPO_ROOT}/inputs/expt-500M"
 buckets = 500000000
+small_input = "${REPO_ROOT}/small_inputs/expt-1M"
 
 [benchmarks.mis]
 algorithm = "rustinc"
 input = "${REPO_ROOT}/inputs/Hyperlink2012-Hosts.sym.ag"
+small_input = "${REPO_ROOT}/small_inputs/rmat-25K.sym.ag"
 
 [benchmarks.mm]
 algorithm = "rustinc"
 input = "${REPO_ROOT}/inputs/rmat-50M.ea"
+small_input = "${REPO_ROOT}/small_inputs/rmat-25K.ea"
 
 [benchmarks.sf]
 algorithm = "incremental"
 input = "${REPO_ROOT}/inputs/rmat-20M.ea"
+small_input = "${REPO_ROOT}/small_inputs/rmat-25K.ea"
 
 [benchmarks.msf]
 algorithm = "incremental"
 input = "${REPO_ROOT}/inputs/rmat-20M.wea"
+small_input = "${REPO_ROOT}/small_inputs/rmat-25K.wea"
 
 [benchmarks.sa]
 algorithm = "par-range"
 input = "${REPO_ROOT}/inputs/wikipedia250M.txt"
+small_input = "${REPO_ROOT}/small_inputs/trigram-1M.txt"
 
 [benchmarks.bw]
 algorithm = "list-rank"
 input = "${REPO_ROOT}/inputs/wikipedia250M.txt"
+small_input = "${REPO_ROOT}/small_inputs/trigram-1M.txt"
 
 [benchmarks.lrs]
 algorithm = "doubling"
 input = "${REPO_ROOT}/inputs/wikipedia250M.txt"
+small_input = "${REPO_ROOT}/small_inputs/trigram-1M.txt"
 
 [benchmarks.dr]
 algorithm = "incremental"
 input = "${REPO_ROOT}/inputs/dt_k2M"
+small_input = "${REPO_ROOT}/small_inputs/dt_k100K"

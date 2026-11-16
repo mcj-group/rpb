@@ -28,6 +28,23 @@ ROOT = RUNNER_DIR.parent
 CONFIG = RUNNER_DIR / "config.toml"
 RESULTS = RUNNER_DIR / "results"
 MULTIQUEUE_BENCHMARKS = {"bfs", "sssp"}
+PBBS_BENCH = ROOT.parent / "eri-pbbsbench" / "benchmarks"
+# PBBS checker binaries, run as `<checker> <input> <output>` when --output-dir is set
+CHECKERS = {
+    "dedup": PBBS_BENCH / "removeDuplicates" / "bench" / "dedupCheck",
+    "isort": PBBS_BENCH / "integerSort" / "bench" / "isortCheck",
+    "sort": PBBS_BENCH / "comparisonSort" / "bench" / "sortCheck",
+    "hist": PBBS_BENCH / "histogram" / "bench" / "histogramCheck",
+    "mis": PBBS_BENCH / "maximalIndependentSet" / "bench" / "MISCheck",
+    "mm": PBBS_BENCH / "maximalMatching" / "bench" / "matchingCheck",
+    "sf": PBBS_BENCH / "spanningForest" / "bench" / "STCheck",
+    "msf": PBBS_BENCH / "minSpanningForest" / "bench" / "MSTCheck",
+    "sa": PBBS_BENCH / "suffixArray" / "bench" / "SACheck",
+    "bw": PBBS_BENCH / "BWDecode" / "bench" / "bwCheck",
+    "lrs": PBBS_BENCH / "longestRepeatedSubstring" / "bench" / "lrsCheck",
+    "dr": PBBS_BENCH / "delaunayRefine" / "bench" / "refineCheck",
+    "bfs": PBBS_BENCH / "breadthFirstSearch" / "bench" / "BFSCheck",
+}
 MEAN_PATTERN = re.compile(r"^mean_seconds:\s+([0-9]+(?:\.[0-9]+)?)$")
 CSV_FIELDS = (
     "benchmark",
@@ -37,6 +54,7 @@ CSV_FIELDS = (
     "rounds",
     "status",
     "input",
+    "check",
 )
 
 # error wrapper
@@ -66,6 +84,16 @@ def parse_args() -> argparse.Namespace:
         default=RESULTS,
         help="directory for the timestamped CSV file (default: runner/results/)",
     )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="write benchmark outputs here (instead of /dev/null) and run the "
+        "PBBS checker on them when one is available",
+    )
+    parser.add_argument(
+        "--test",
+        action='store_true'
+    )
     return parser.parse_args()
 
 # loads the configurations from `config.toml`
@@ -94,8 +122,9 @@ def select_benchmarks(requested: str, benchmarks: dict) -> list[str]:
     return [requested]
 
 # verifies benchmark name and configs, and returns the input path
-def validate_benchmark(name: str, config: dict) -> Path:
-    input_value = config.get("input")
+def validate_benchmark(name: str, config: dict, use_small: bool) -> Path:
+    input_field = "small_input" if use_small else "input"
+    input_value = config.get(input_field)
     if not isinstance(input_value, str) or not input_value:
         raise RunnerError(f"benchmarks.{name}.input must be a nonempty string")
     input_path = Path(os.path.expandvars(input_value)).expanduser()
@@ -124,19 +153,21 @@ def command_for(
     input_path: Path,
     workers: int,
     rounds: int,
+    output_path: Path | None = None,
 ) -> list[str]:
+    output = str(output_path) if output_path is not None else "/dev/null"
     command = [str(ROOT / "target" / "release" / name)]
     if name in MULTIQUEUE_BENCHMARKS:
         command.extend([
             "--threads", str(workers),
             "--rounds", str(rounds),
-            "--output", "/dev/null",
+            "--output", output,
         ])
     else:
         command.extend([
             "-a", config["algorithm"],
             "-r", str(rounds),
-            "-o", "/dev/null",
+            "-o", output,
         ])
         if "buckets" in config:
             command.extend(["-b", str(config["buckets"])])
@@ -177,6 +208,23 @@ def run(command: list[str], workers: int) -> tuple[int, float | None]:
         returncode = 1
     return returncode, mean
 
+# runs the PBBS checker on a benchmark's output; returns "passed" or "failed"
+def check(name: str, input_path: Path, output_path: Path) -> str:
+    checker = CHECKERS[name]
+    if not checker.is_file():
+        print(f"error: checker not found: {checker}", file=sys.stderr)
+        return "failed"
+    command = [str(checker), str(input_path), str(output_path)]
+    print_command("check", command)
+    try:
+        returncode = subprocess.run(command, cwd=ROOT).returncode
+    except OSError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return "failed"
+    result = "passed" if returncode == 0 else "failed"
+    print(f"[check] {name}: {result}", flush=True)
+    return result
+
 # runs cmd for benchmark(s)
 def execute(
     names: list[str],
@@ -184,12 +232,19 @@ def execute(
     input_paths: dict[str, Path],
     workers: int,
     rounds: int,
+    output_dir: Path | None = None,
 ) -> list[dict]:
     rows = []
     for name in names:
         config = benchmarks[name]
-        command = command_for(name, config, input_paths[name], workers, rounds)
+        output_path = None if output_dir is None else output_dir / f"{name}.out"
+        command = command_for(
+            name, config, input_paths[name], workers, rounds, output_path
+        )
         status, mean = run(command, workers)
+        check_result = ""
+        if status == 0 and output_path is not None and name in CHECKERS:
+            check_result = check(name, input_paths[name], output_path)
         rows.append({
             "benchmark": name,
             "mean_seconds": "" if mean is None else f"{mean:.9f}",
@@ -198,6 +253,7 @@ def execute(
             "rounds": rounds,
             "status": "success" if status == 0 else "failed",
             "input": input_paths[name],
+            "check": check_result,
         })
     return rows
 
@@ -231,18 +287,26 @@ def main() -> int:
         if rounds < 1:
             raise RunnerError("rounds must be a positive integer")
         input_paths = {
-            name: validate_benchmark(name, benchmarks[name]) for name in names
+            name: validate_benchmark(name, benchmarks[name], args.test) for name in names
         }
-        rows = execute(names, benchmarks, input_paths, workers, rounds)
+        output_dir = None
+        if args.output_dir is not None:
+            output_dir = args.output_dir.expanduser().resolve()
+            output_dir.mkdir(parents=True, exist_ok=True)
+        rows = execute(names, benchmarks, input_paths, workers, rounds, output_dir)
         results_path = write_results(rows, args.results_dir)
     except (RunnerError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
 
     failures = sum(row["status"] == "failed" for row in rows)
+    check_failures = sum(row["check"] == "failed" for row in rows)
     print(f"Results written to: {results_path}")
     print(f"{len(rows) - failures} succeeded, {failures} failed")
-    return int(failures != 0)
+    if output_dir is not None:
+        print(f"Outputs written to: {output_dir}")
+        print(f"{check_failures} check(s) failed")
+    return int(failures != 0 or check_failures != 0)
 
 
 if __name__ == "__main__":
