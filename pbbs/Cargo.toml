@@ -13,7 +13,7 @@ parlay  = { path = "../parlay/" }
 enhanced_rayon  = { path = "../enhanced_rayon/" }
 
 [features]
-default = ["mem_safe", "rng_ind_safe", "sng_ind_safe", "AW_safe", "sched-stats"]
+default = ["mem_safe", "rng_ind_safe", "sng_ind_safe", "AW_safe"]
 sched-stats = ["rayon/sched-stats"]
 
 synchronized = ["mem_safe", "rng_ind_safe", "sng_ind_atomic", "AW_safe"]
