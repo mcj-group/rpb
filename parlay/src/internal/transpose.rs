@@ -73,7 +73,7 @@ impl<'a, T: Copy + Send + Sync> Transpose<'a, T>
                 || self_shadow.trans_r(r_start, r_count, r_length, c_start + l1, l2, c_length)
             );
         } else {
-            let l1 = split(c_count);
+            let l1 = split(r_count);
             let l2 = r_count - l1;
             let self_shadow = unsafe { (self as *mut Self).as_mut().unwrap() };
             rayon::join(
@@ -132,7 +132,7 @@ impl<'a, T: Copy + Send + Sync> BlockTrans<'a, T>
                 || self.trans_r(r_start, r_count, r_length, c_start + l1, l2, c_length)
             );
         } else {
-            let l1 = split(c_count);
+            let l1 = split(r_count);
             let l2 = r_count - l1;
             let self_shadow = unsafe { (self as *mut Self).as_mut().unwrap() };
             rayon::join(
