@@ -27,6 +27,8 @@
 
 macro_rules! define_algs {
     ($(($alg: ident, $name: expr)),*) => {
+        #[path = "../../common/worker_affinity.rs"]
+        mod worker_affinity;
         use std::fmt;
         use clap::ValueEnum;
         #[path ="../../common/time_loop.rs"] mod time_loop;
@@ -78,19 +80,9 @@ macro_rules! define_args {
 #[macro_export]
 macro_rules! init {
     () => {
+        #[allow(unused_imports)]
         use rayon::prelude::*;
-        use affinity::set_thread_affinity;
-
-        // pin rayon's threads to cores
-        // TODO: find a better way to do this.
-        (0..rayon::current_num_threads())
-        .par_bridge()
-        .for_each(|_| {
-            set_thread_affinity(
-                [rayon::current_thread_index().unwrap()]
-            ).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(100))
-        })
+        worker_affinity::initialize();
     }
 }
 

@@ -1,0 +1,69 @@
+//! Benchmark worker placement. Explicit masks override optional index pinning.
+use affinity::{get_thread_affinity, set_thread_affinity};
+use rayon::ThreadPoolBuilder;
+
+fn selection(allowed: &[usize], policy: &str, mask: &str) -> Result<Option<(Vec<usize>, bool)>, String> {
+    if !matches!(policy, "" | "none" | "index") {
+        return Err("BENCH_PINNING must be none or index".into());
+    }
+    if !mask.is_empty() {
+        let mut cpus = Vec::new();
+        for part in mask.split(',') {
+            let ends: Vec<_> = part.split('-').collect();
+            let first = ends[0].parse::<usize>().map_err(|_| "Invalid BENCH_CPU_MASK")?;
+            let last = match ends.len() {
+                1 => first,
+                2 => ends[1].parse::<usize>().map_err(|_| "Invalid BENCH_CPU_MASK")?,
+                _ => return Err("Invalid BENCH_CPU_MASK".into()),
+            };
+            if last < first || last >= 1024 {
+                return Err("Invalid BENCH_CPU_MASK range".into());
+            }
+            for cpu in first..=last {
+                if !allowed.contains(&cpu) {
+                    return Err(format!("BENCH_CPU_MASK CPU {cpu} is outside inherited affinity"));
+                }
+                cpus.push(cpu);
+            }
+        }
+        cpus.sort_unstable();
+        cpus.dedup();
+        return Ok(Some((cpus, false)));
+    }
+    if policy == "index" {
+        if allowed.is_empty() {
+            return Err("Worker affinity mask is empty".into());
+        }
+        let mut cpus = allowed.to_vec();
+        cpus.sort_unstable();
+        cpus.dedup();
+        return Ok(Some((cpus, true)));
+    }
+    Ok(None)
+}
+
+pub fn configured_builder() -> Result<ThreadPoolBuilder, String> {
+    // Snapshot the creator's mask before any worker receives a singleton mask.
+    let allowed = get_thread_affinity().map_err(|e| e.to_string())?;
+    let policy = std::env::var("BENCH_PINNING").unwrap_or_default();
+    let mask = std::env::var("BENCH_CPU_MASK").unwrap_or_default();
+    let selected = selection(&allowed, &policy, &mask)?;
+    Ok(ThreadPoolBuilder::new().start_handler(move |index| {
+        if let Some((cpus, by_index)) = &selected {
+            let worker_mask = if *by_index {
+                let slot = index % cpus.len();
+                &cpus[slot..slot + 1]
+            } else {
+                &cpus[..]
+            };
+            set_thread_affinity(worker_mask).expect("failed to apply benchmark worker affinity");
+        }
+    }))
+}
+
+pub fn initialize() {
+    configured_builder()
+        .expect("invalid benchmark affinity configuration")
+        .build_global()
+        .expect("failed to initialize Rayon benchmark pool");
+}
