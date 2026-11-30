@@ -28,7 +28,6 @@ use std::mem::size_of;
 use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
 
-use crate::maybe_uninit_vec;
 use crate::utilities::{log2_up, hash64};
 use crate::internal::{quick_sort, bucket_sort};
 use crate::internal::transpose::transpose_buckets;
@@ -38,6 +37,7 @@ const QUICKSORT_THRESHOLD: usize = 16384;
 const OVER_SAMPLE: usize = 8;
 
 
+// The caller must provide zero-initialized counts.
 fn get_bucket_counts<T, F>(
     arr: &[T],
     pivots: &[T],
@@ -48,7 +48,6 @@ fn get_bucket_counts<T, F>(
     F: Fn(T, T) -> bool + Copy,
 {
     if arr.len() == 0 || pivots.len() == 0 { return; }
-    counts.iter_mut().for_each(|i| *i=0);
     let (mut ai, mut pi, mut ci) = (0, 0, 0);
     let (a_end, p_end, c_end) = (arr.len(), pivots.len(), counts.len());
     loop {
@@ -122,19 +121,23 @@ where
             .map(|i| sample_set[i * OVER_SAMPLE])
             .collect();
 
-        let mut tmp = maybe_uninit_vec![inp[0]; n];
-        let mut counts = maybe_uninit_vec![0usize; m+1];
-        counts[m] = 0;
+        let mut tmp: Vec<T> = (0..n)
+            .into_par_iter()
+            .map(|i| inp[i])
+            .collect();
+        let mut counts: Vec<usize> = (0..m+1)
+            .into_par_iter()
+            .map(|_| 0usize)
+            .collect();
 
         // sort each block and merge with samples to get counts for each bucket
         (
-            (&inp).par_chunks(block_size),
             (&mut tmp).par_chunks_mut(block_size),
             (&mut counts).par_chunks_mut(num_buckets)
         )
             .into_par_iter()
-            .for_each(|(inp, tmp, cnt)| {
-                seq_sort_(&inp, tmp, less, stable);
+            .for_each(|(tmp, cnt)| {
+                seq_sort_inplace(tmp, less, stable);
                 get_bucket_counts(tmp, &pivots, cnt, less);
             });
 
