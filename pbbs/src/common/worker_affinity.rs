@@ -47,6 +47,7 @@ pub fn configured_builder() -> Result<ThreadPoolBuilder, String> {
     let allowed = get_thread_affinity().map_err(|e| e.to_string())?;
     let policy = std::env::var("BENCH_PINNING").unwrap_or_default();
     let mask = std::env::var("BENCH_CPU_MASK").unwrap_or_default();
+    let log_affinity = std::env::var("BENCH_AFFINITY_LOG").as_deref() == Ok("1");
     let selected = selection(&allowed, &policy, &mask)?;
     Ok(ThreadPoolBuilder::new().start_handler(move |index| {
         if let Some((cpus, by_index)) = &selected {
@@ -57,6 +58,12 @@ pub fn configured_builder() -> Result<ThreadPoolBuilder, String> {
                 &cpus[..]
             };
             set_thread_affinity(worker_mask).expect("failed to apply benchmark worker affinity");
+        }
+        if log_affinity {
+            let mut actual = get_thread_affinity().expect("failed to read benchmark worker affinity");
+            actual.sort_unstable();
+            let cpus = actual.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+            eprintln!("[worker-affinity] runtime=rayon worker={index} cpus=[{cpus}]");
         }
     }))
 }
