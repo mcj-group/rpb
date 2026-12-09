@@ -10,7 +10,19 @@ fn child(mode: &str) {
     std::env::remove_var("BENCH_PINNING");
     std::env::remove_var("BENCH_CPU_MASK");
     match mode {
-        "index" => std::env::set_var("BENCH_PINNING", "index"),
+        "index" => {
+            std::env::set_var("BENCH_PINNING", "index");
+            if !allowed.contains(&0) {
+                assert!(worker_affinity::configured_builder().unwrap_err().contains("CPU 0"));
+                return;
+            }
+        }
+        "no-zero" => {
+            affinity::set_thread_affinity(&[all[1], all[2]]).unwrap();
+            std::env::set_var("BENCH_PINNING", "index");
+            assert!(worker_affinity::configured_builder().unwrap_err().contains("CPU 0"));
+            return;
+        }
         "explicit" => {
             std::env::set_var("BENCH_PINNING", "index");
             std::env::set_var("BENCH_CPU_MASK", format!("{},{}", allowed[0], allowed[1]));
@@ -36,7 +48,8 @@ fn child(mode: &str) {
         let expected = if mode == "index" { vec![allowed[index % allowed.len()]] } else { allowed.clone() };
         assert_eq!(actual, expected, "worker {index}, mode {mode}");
     }
-    assert_eq!(affinity::get_thread_affinity().unwrap(), allowed, "creator mask changed");
+    let expected_main = if mode == "index" { vec![0] } else { allowed };
+    assert_eq!(affinity::get_thread_affinity().unwrap(), expected_main, "main thread affinity");
 }
 
 fn main() {
@@ -44,7 +57,7 @@ fn main() {
         child(&mode);
         return;
     }
-    for mode in ["none", "index", "explicit", "outside", "invalid"] {
+    for mode in ["none", "index", "explicit", "outside", "invalid", "no-zero"] {
         assert!(std::process::Command::new(std::env::current_exe().unwrap())
             .arg(mode).status().unwrap().success(), "failed mode {mode}");
     }
