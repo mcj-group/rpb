@@ -47,7 +47,7 @@ pub trait HashEq {
     fn hash(&self, _a: Self::KT) -> usize { todo!() }
     fn get_key(&self, _a: Self::IT) -> Self::KT { todo!() }
 
-    fn get_key_mut<'a>(&'a self, _a: &'a mut Self::RT) -> &mut Self::KT {
+    fn get_key_mut<'a>(&'a self, _a: &'a mut Self::RT) -> &'a mut Self::KT {
         todo!()
     }
 

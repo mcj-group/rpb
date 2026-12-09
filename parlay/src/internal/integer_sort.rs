@@ -166,6 +166,7 @@ pub fn integer_sort_r<T, F>(
         } else {
             iter.zip(helper_vec.par_chunks_mut(1))
         };
+
         iter
             .zip(tmp.par_ind_chunks_mut(&offsets))
             .zip(offsets.par_iter())

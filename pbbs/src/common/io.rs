@@ -113,7 +113,7 @@ pub(crate) fn read_file_to_vec<T, P, F>(
         .map(str::parse)
         .filter(Result::is_ok)
         .map(Result::unwrap)
-        .collect::<Vec<T>>()
+        .collect()
 }
 
 #[allow(dead_code)]
@@ -136,7 +136,7 @@ pub(crate) fn read_big_file_to_vec<T, P, F>(
         .map(str::parse)
         .filter(Result::is_ok)
         .map(Result::unwrap)
-        .collect::<Vec<T>>();
+        .collect();
 }
 
 #[allow(dead_code)]
