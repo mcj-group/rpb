@@ -66,7 +66,7 @@ where
 {
     let w = fs::read_to_string(fname)
         .expect("cannot read input triangles's file");
-    let mut w: Vec<&str> = w.trim().par_split('\n').collect();
+    let mut w: Vec<&str> = w.trim().par_split_whitespace().collect();
 
     // Parse header: string
     assert_eq!(w.remove(0), HEADER_TRI);
@@ -74,23 +74,24 @@ where
     // Parse header: n and m
     let n: usize = w.remove(0).parse().unwrap();
     let m: usize = w.remove(0).parse().unwrap();
-    debug_assert_eq!(w.len(), n + m);
+    debug_assert_eq!(w.len(), n*2 + m*3);
 
     // Parse points and triangles
-    let pnts: Vec<P> = w[..n]
+    let pnts: Vec<P> = w[..n*2]
         .into_par_iter()
         .cloned()
-        .map(str::parse)
+        .chunks(2)
+        .map(|c| str::parse(&c.join(" ")))
         .filter(Result::is_ok)
         .map(Result::unwrap)
         .collect();
 
     let offset = offset as i32;
-    let tris: Vec<Tri> = w[n..]
+    let tris: Vec<Tri> = w[n*2..]
         .into_par_iter()
         .cloned()
-        .map( |s: &str| {
-            let s: Vec<&str> = s.trim().split_whitespace().collect();
+        .chunks(3)
+        .map( |s: Vec::<&str> | {
             [
                 s[0].parse::<i32>().unwrap() - offset,
                 s[1].parse::<i32>().unwrap() - offset,

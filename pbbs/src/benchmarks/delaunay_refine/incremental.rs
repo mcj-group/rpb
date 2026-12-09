@@ -388,12 +388,14 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
     let mut num_triangs = m;
 
     let mut work_q = TriangleTable::new(num_triangs, 1.5);
-    triangles[..num_triangs].par_iter().for_each(|ti| {
-        if skinny_tri(ti) {
-            work_q.insert(ti);
-            unsafe { *make_mut!(&ti.bad, u8).unwrap() = 1; }
-        }
-    });
+    unsafe {
+        (*make_mut!(&triangles, Vec<Triangle>).unwrap())[..num_triangs].par_iter_mut().for_each(|ti| {
+            if skinny_tri(ti) {
+                ti.bad = 1;
+                work_q.insert(ti);
+            }
+        });
+    }
 
     let mut vq: Vec<_> = (0..QSIZE)
         .into_par_iter()

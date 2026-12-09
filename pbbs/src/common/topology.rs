@@ -244,7 +244,7 @@ impl<'a> SimpleX<'a>
         }
     }
 
-    pub fn split(&self, v: &'a Vtx, ta0: &'a Tri, ta1: &'a Tri) {
+    pub fn split(&self, v: &'a mut Vtx, ta0: &'a mut Tri, ta1: &'a mut Tri) {
         let t = self.t.unwrap();
         unsafe { make_mut!(v, Vtx).unwrap().t = self.t; }
 
@@ -275,7 +275,7 @@ impl<'a> SimpleX<'a>
         }
     }
 
-    pub fn split_boundary(&self, v: &Vtx, ta: &Tri) {
+    pub fn split_boundary(&self, v: &mut Vtx, ta: &mut Tri) {
         let o1 = mod3(self.o+1) as usize;
         let o2 = mod3(self.o+2) as usize;
         let t = self.t.unwrap();
