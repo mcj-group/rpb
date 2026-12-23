@@ -25,7 +25,6 @@ use std::mem::size_of;
 // SOFTWARE.
 // ============================================================================
 
-use std::slice::from_raw_parts;
 use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
 
@@ -95,8 +94,8 @@ pub fn seq_radix_sort<T: Copy, F: Fn(T) -> DefInt>(
     }
 }
 
-pub fn integer_sort_r<T, F>(
-    inp: &[T],
+fn integer_sort_r<const IN_PLACE: bool, T, F>(
+    original: Option<&[T]>,
     out: &mut [T],
     tmp: &mut [T],
     g: &F,
@@ -107,21 +106,30 @@ pub fn integer_sort_r<T, F>(
     F: Fn(T) -> DefInt + Sync + Send,
     T: Copy + Send + Sync,
 {
+    debug_assert!(!IN_PLACE || original.is_none());
+    let inp = original.unwrap_or(tmp);
     let n = inp.len();
     let cache_per_thread = 1000000usize;
     let sz = 2 * size_of::<T>() * n / cache_per_thread;
-    let base_bits = if sz > 0 { log2_up(sz + 1) } else { 0 };
+    let base_bits = if sz > 0 { log2_up(sz) } else { 0 };
     // keep between 8 and 13
     let base_bits = 8.max(13.min(base_bits));
     let return_offsets = num_buckets > 0;
 
     if key_bits == 0 {
-        out.copy_from_slice(inp);
-        return vec![];
+        if !IN_PLACE { out.copy_from_slice(inp); }
+        if !return_offsets { return vec![]; }
+        let mut offsets = vec![n as DefInt; num_buckets + 1];
+        offsets[0] = 0;
+        return offsets;
     }
     // sequential sort for small inputs or small parallelism
     else if (n < 1 << 17 || parallelism < 0.0001) && !return_offsets {
-        seq_radix_sort(inp, out, tmp, g, key_bits);
+        if let Some(src) = original {
+            seq_radix_sort(src, out, tmp, g, key_bits);
+        } else {
+            seq_radix_sort_(tmp, out, g, key_bits, IN_PLACE);
+        }
         return vec![];
     }
     // single parallel count sort for few bits
@@ -133,7 +141,10 @@ pub fn integer_sort_r<T, F>(
             .collect();
         let num_bkts = if num_buckets == 0 {1 << key_bits} else {num_buckets};
 
-        let (offsets, _) = count_sort(inp, out, &get_bits, num_bkts, parallelism);
+        let (offsets, one_bucket) = count_sort(inp, out, &get_bits, num_bkts, parallelism);
+        if IN_PLACE && !one_bucket {
+            tmp.copy_from_slice(out);
+        }
 
         if return_offsets {return offsets;} else {return vec![]};
     }
@@ -148,45 +159,52 @@ pub fn integer_sort_r<T, F>(
         let get_bits = (0..n).into_par_iter().map(f).collect::<Vec<_>>();
 
         let (offsets, one_bucket) = count_sort(
-            inp, out, &get_bits, num_outer_buckets, 1.0);
+            inp, out, &get_bits, num_outer_buckets, parallelism);
+        drop(get_bits);
 
-        // if all but one bucket are empty, try again on lower bits
+        // A skipped scatter leaves both buffer roles unchanged.
         if one_bucket {
-            return integer_sort_r(inp, out, tmp, g, shift_bits, 0, parallelism);
+            return integer_sort_r::<IN_PLACE, _, _>(
+                original, out, tmp, g, shift_bits, 0, parallelism);
         }
 
         let mut inner_offsets =
             vec![0; if return_offsets { num_buckets + 1 } else { 0 }];
         if return_offsets { inner_offsets[num_buckets] = n as DefInt; }
 
-        let mut helper_vec = vec![0; offsets.len()];
-        let iter = out.par_ind_chunks_mut(&offsets);
-        let iter = if num_inner_buckets > 0 {
-            iter.zip(inner_offsets.par_chunks_mut(num_inner_buckets))
+        // Indirect chunks take bucket starts only, excluding the end sentinel.
+        let mut helper_vec = [0; MAX_BUCKETS];
+        let (starts, chunks) = if return_offsets {
+            let count = num_buckets.div_ceil(num_inner_buckets);
+            (&offsets[..count], inner_offsets[..num_buckets].par_chunks_mut(num_inner_buckets))
         } else {
-            iter.zip(helper_vec.par_chunks_mut(1))
+            (&offsets[..num_outer_buckets], helper_vec.par_chunks_mut(1))
         };
 
-        iter
-            .zip(tmp.par_ind_chunks_mut(&offsets))
-            .zip(offsets.par_iter())
+        out.par_ind_chunks_mut(starts)
+            .zip(chunks)
+            .zip(tmp.par_ind_chunks_mut(starts))
+            .zip(starts.par_iter())
             .with_gran(1)
-            .for_each(|(((oc, ioc), tc), oi)| {
-                let r = integer_sort_r(
-                    unsafe { from_raw_parts(oc.as_ptr(), oc.len()) },
-                    tc,
-                    oc,
-                    g,
-                    shift_bits,
-                    num_inner_buckets,
-                    (parallelism * oc.len() as f32) / (n+1) as f32
-                );
+            .for_each(|(((oc, ioc), tc), &start)| {
+                if oc.is_empty() {
+                    if return_offsets { ioc.fill(start); }
+                    return;
+                }
+
+                // The scatter exchanged the buffers, so flip the child's destination.
+                let share = parallelism * oc.len() as f32 / (n + 1) as f32;
+                let buckets = if return_offsets { ioc.len() } else { 0 };
+                let r = if IN_PLACE {
+                    integer_sort_r::<false, _, _>(None, tc, oc, g, shift_bits, buckets, share)
+                } else {
+                    integer_sort_r::<true, _, _>(None, tc, oc, g, shift_bits, buckets, share)
+                };
 
                 if return_offsets {
-                    ioc
-                        .iter_mut()
-                        .zip(r.iter())
-                        .for_each(|(io, ri)| *io = oi + ri );
+                    for (io, ri) in ioc.iter_mut().zip(r) {
+                        *io = start + ri;
+                    }
                 }
             });
 
@@ -205,6 +223,9 @@ pub fn integer_sort_<T, F>(
     F: Fn(T) -> DefInt + Sync + Send,
     T: Copy + Send + Sync,
 {
+    if inp.is_empty() {
+        return if num_buckets == 0 { vec![] } else { vec![0; num_buckets + 1] };
+    }
     if bits == 0 {
         bits = log2_up(
             inp
@@ -215,7 +236,7 @@ pub fn integer_sort_<T, F>(
             + 1
             );
     }
-    integer_sort_r(inp, out, tmp, get_key, bits, num_buckets, 1.0)
+    integer_sort_r::<false, _, _>(Some(inp), out, tmp, get_key, bits, num_buckets, 1.0)
 }
 
 pub fn integer_sort<T, F>(
