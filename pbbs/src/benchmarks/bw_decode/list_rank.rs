@@ -1,4 +1,3 @@
-#[cfg(feature = "AW_safe")]
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -25,30 +24,55 @@
 // SOFTWARE.
 // ============================================================================
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
+use num_traits::PrimInt;
 use rayon::prelude::*;
-#[cfg(not(feature = "sng_ind_atomic"))]
 use enhanced_rayon::prelude::*;
 
-use crate::{DefChar, DefInt};
-#[cfg(any(feature = "sng_ind_atomic", feature = "AW_safe"))]
-use crate::{DefAtomInt, ORDER};
+use crate::{DefChar, DefInt, ORDER};
+#[cfg(feature = "sng_ind_atomic")]
+use crate::DefAtomInt;
 use parlay::{delayed_tabulate, Timer};
 use parlay::random::Random;
-use parlay::primitives::{pack_index, flatten};
+use parlay::primitives::{pack_index_by, flatten};
 use parlay::internal::counting_sort::count_sort;
 
-fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
+// Use atomic accesses only while marking. Multiple samples of the same
+// position store the same tagged value, so no read-modify-write is needed.
+trait LinkIndex: PrimInt + Send + Sync {
+    /// SAFETY: ptr must point to a live, atomically aligned next field.
+    /// All concurrent accesses to that field must use this operation.
+    unsafe fn mark(ptr: *mut Self, n: Self) -> Self;
+}
+
+macro_rules! link_index {
+    ($int:ty, $atomic:ty) => {
+        impl LinkIndex for $int {
+            unsafe fn mark(ptr: *mut Self, n: Self) -> Self {
+                const { assert!(align_of::<$int>() >= align_of::<$atomic>()); }
+                let next = unsafe { <$atomic>::from_ptr(ptr) };
+                let old = next.load(ORDER);
+                if old < n { next.store(old + n, ORDER); }
+                old
+            }
+        }
+    };
+}
+
+link_index!(u32, AtomicU32);
+link_index!(usize, AtomicUsize);
+
+fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
     let mut t = Timer::new("bw");
     // t.start();
     let n = s.len();
 
     #[derive(Clone, Copy)]
-    struct Link {next: DefInt, c: DefChar}
+    struct Link<I> { next: I, c: DefChar }
 
     // sort character, returning original locations in sorted order
-    let lnks = delayed_tabulate(n, |i| Link { next: i as DefInt, c: s[i] });
-    let mut links = Vec::<Link>::with_capacity(n);
+    let lnks = delayed_tabulate(n, |i| Link { next: I::from(i).unwrap(), c: s[i] });
+    let mut links = Vec::<Link<I>>::with_capacity(n);
     let (_, skipped) = count_sort(&lnks, &mut links.spare_capacity_mut()[..n], s, 256, 1.0);
     assert!(!skipped);
     // SAFETY: The completed scatter initialized all n links.
@@ -63,62 +87,31 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
     // links that point to a head are set to their original position + n
     // the overall first character is made to be a head
     let r = Random::new(0);
-    #[allow(unused_mut)]
-    let mut head_flags: Vec<_>;
-    let start = links[0].next as usize;
-    links[0].next += n as DefInt;
-    #[cfg(feature = "AW_safe")]
-    {
-        // make arrays atomics
-        let atom_head_flags: Vec<_> = (0..n)
-            .into_par_iter()
-            .map(|_| AtomicBool::new(false))
-            .collect();
-        atom_head_flags[start].store(true, ORDER);
-        let atom_link_n: Vec<_> = (&links)
-            .into_par_iter()
-            .map(|l| DefAtomInt::new(l.next))
-            .collect();
+    let head_flags: Vec<_> = (0..n).into_par_iter().map(|_| AtomicBool::new(false)).collect();
+    let start = links[0].next.to_usize().unwrap();
+    let tag = I::from(n).unwrap();
+    head_flags[start].store(true, ORDER);
+    links[0].next = links[0].next + tag;
 
-        (0..(n/block_size+2))
-            .into_par_iter()
-            .for_each(|i| {
-                let j = r.ith_rand(i as u64) as usize % n;
-                let lnk = atom_link_n[j].load(ORDER);
-                if (lnk as usize) < n {
-                    atom_head_flags[lnk as usize].store(true, ORDER);
-                    atom_link_n[j].store(lnk + n as DefInt, ORDER);
-                }
-            });
-
-        // retrive arrays
-        (&atom_link_n, &mut links)
-            .into_par_iter()
-            .for_each(|(n, l)| l.next = n.load(ORDER));
-        head_flags = atom_head_flags
-            .into_par_iter()
-            .map(|ahf| ahf.into_inner())
-            .collect();
-    }
-    #[cfg(not(feature = "AW_safe"))]
-    {
-        head_flags = (0..n).into_par_iter().map(|_| false).collect();
-        head_flags[start] = true;
-        (0..(n/block_size+2)).into_par_iter().for_each(|i| {
+    let base = links.as_mut_ptr() as usize;
+    (0..n / block_size + 2).into_par_iter()
+        .with_gran(1000)
+        .for_each(|i| {
             let j = r.ith_rand(i as u64) as usize % n;
-            let lnk = links[j].next;
-            unsafe { if (lnk as usize) < n {
-                (head_flags.as_ptr() as *mut bool).add(lnk as usize).write(true);
-                (links.as_ptr() as *mut Link).add(j).as_mut().unwrap().next
-                    = lnk + n as DefInt;
-            }}
+            // SAFETY: j is in bounds, the allocation stays fixed, and only
+            // atomic field accesses occur until the parallel loop joins.
+            let old = unsafe {
+                let ptr = (base as *mut Link<I>).add(j);
+                I::mark(&raw mut (*ptr).next, tag)
+            };
+            if old < tag {
+                head_flags[old.to_usize().unwrap()].store(true, ORDER);
+            }
         });
-    }
     t.next("set next");
 
-    // indices of heads;
     let mut heads: Vec<DefInt> = vec![];
-    pack_index(&head_flags, &mut heads);
+    pack_index_by(&head_flags, |f| f.load(ORDER), &mut heads);
     t.next("pack index");
 
     // map over each head and follow the list until reaching the next head
@@ -135,7 +128,7 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
             if buffer.len() == buffer_len {
                 panic!("ran out of buffer space in bw decode");
             }
-            pos = ln.next as usize;
+            pos = ln.next.to_usize().unwrap();
 
             if pos >= n { break; }
         }
@@ -173,7 +166,7 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
     #[cfg(not(feature = "sng_ind_atomic"))]
     {
         let m = heads.len();
-        // pack_index emits strictly increasing positions, so each chunk
+        // pack_index_by emits strictly increasing positions, so each chunk
         // starts at a distinct head and contains at least one slot.
         location_in_heads
             .par_ind_chunks_mut(&heads)
@@ -186,7 +179,7 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
         // start at first block and follow next pointers
         // putting each into ordered_blocks
         for _ in 0..m {
-            assert!(head_flags[pos], "block points to a non-head position");
+            assert!(head_flags[pos].load(ORDER), "block points to a non-head position");
             // SAFETY: Every flagged position was packed and initialized above.
             let j = unsafe { location_in_heads[pos].assume_init() } as usize;
             ordered_blocks.push(&blocks[j].0);
@@ -209,5 +202,7 @@ pub fn bw_decode(s: &[DefChar]) -> Vec<DefChar> {
     if s.len() >= 1 << 32 {
         panic!("current implementation can't handle an input this big.");
     }
-    bw_decode_(s)
+    if s.is_empty() { return Vec::new(); }
+    // The tagged pointer may be as large as 2*n - 1.
+    if s.len() >= 1 << 31 { bw_decode_::<usize>(s) } else { bw_decode_::<u32>(s) }
 }
