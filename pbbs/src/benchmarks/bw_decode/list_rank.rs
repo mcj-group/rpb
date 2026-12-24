@@ -33,7 +33,7 @@ use enhanced_rayon::prelude::*;
 use crate::{DefChar, DefInt};
 #[cfg(any(feature = "sng_ind_atomic", feature = "AW_safe"))]
 use crate::{DefAtomInt, ORDER};
-use parlay::{Timer, maybe_uninit_vec};
+use parlay::Timer;
 use parlay::random::Random;
 use parlay::primitives::{pack_index, flatten};
 use parlay::internal::counting_sort::count_sort;
@@ -154,8 +154,7 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
     let location_in_heads: Vec<DefAtomInt>
         = (0..n).into_par_iter().map(|_| DefAtomInt::default()).collect();
     #[cfg(not(feature = "sng_ind_atomic"))]
-    let mut location_in_heads: Vec<DefInt>
-        = maybe_uninit_vec![DefInt::default(); n];
+    let mut location_in_heads = Box::<[DefInt]>::new_uninit_slice(n);
 
     let mut pos = start;
     let mut ordered_blocks = Vec::with_capacity(heads.len());
@@ -179,16 +178,22 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
     #[cfg(not(feature = "sng_ind_atomic"))]
     {
         let m = heads.len();
+        // pack_index emits strictly increasing positions, so each chunk
+        // starts at a distinct head and contains at least one slot.
         location_in_heads
-            .par_ind_iter_mut(&heads)
+            .par_ind_chunks_mut(&heads)
             .enumerate()
-            .for_each(|(i, loc)| *loc = i as DefInt);
+            .for_each(|(i, chunk)| {
+                chunk[0].write(i as DefInt);
+            });
         t.next("link heads");
 
         // start at first block and follow next pointers
         // putting each into ordered_blocks
         for _ in 0..m {
-            let j = location_in_heads[pos] as usize;
+            assert!(head_flags[pos], "block points to a non-head position");
+            // SAFETY: Every flagged position was packed and initialized above.
+            let j = unsafe { location_in_heads[pos].assume_init() } as usize;
             ordered_blocks.push(&blocks[j].0);
             pos = blocks[j].1;
         }
