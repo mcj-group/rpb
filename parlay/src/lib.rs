@@ -27,6 +27,8 @@ mod macros;
 
 
 pub mod internal;
+pub mod sequence;
+pub use sequence::{delayed_tabulate, DelayedSequence, Sequence};
 
 pub mod random;
 pub mod utilities;

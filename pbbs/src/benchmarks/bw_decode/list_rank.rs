@@ -33,7 +33,7 @@ use enhanced_rayon::prelude::*;
 use crate::{DefChar, DefInt};
 #[cfg(any(feature = "sng_ind_atomic", feature = "AW_safe"))]
 use crate::{DefAtomInt, ORDER};
-use parlay::Timer;
+use parlay::{delayed_tabulate, Timer};
 use parlay::random::Random;
 use parlay::primitives::{pack_index, flatten};
 use parlay::internal::counting_sort::count_sort;
@@ -47,12 +47,7 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
     struct Link {next: DefInt, c: DefChar}
 
     // sort character, returning original locations in sorted order
-    let lnks: Vec<Link> = (0..n)
-        .into_par_iter()
-        .map(|i| Link {next: i as DefInt, c: s[i]})
-        .collect();
-    t.next("making lnks");
-
+    let lnks = delayed_tabulate(n, |i| Link { next: i as DefInt, c: s[i] });
     let mut links = Vec::<Link>::with_capacity(n);
     let (_, skipped) = count_sort(&lnks, &mut links.spare_capacity_mut()[..n], s, 256, 1.0);
     assert!(!skipped);

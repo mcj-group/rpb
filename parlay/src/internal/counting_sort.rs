@@ -29,131 +29,105 @@ use rayon;
 use rayon::prelude::*;
 use num_traits::cast::ToPrimitive;
 
-use crate::DefInt;
+use crate::{DefInt, Sequence};
 use crate::internal::sequence_ops::scan_inplace;
 
 const SEQ_THRESHOLD: usize = 8192;
 
-// The raw scatter relies on a key converting to the same index during
-// counting and writing. An arbitrary ToPrimitive implementation can change.
-mod key {
-    pub trait BucketKey: num_traits::ToPrimitive + Sync {}
-    impl BucketKey for u8 {}
-    impl BucketKey for u16 {}
-    impl BucketKey for u32 {}
-    impl BucketKey for u64 {}
-    impl BucketKey for u128 {}
-    impl BucketKey for usize {}
-    impl BucketKey for i8 {}
-    impl BucketKey for i16 {}
-    impl BucketKey for i32 {}
-    impl BucketKey for i64 {}
-    impl BucketKey for i128 {}
-    impl BucketKey for isize {}
-}
+// Limit each scatter to the ranges computed during counting. A delayed key
+// may use interior mutability, so even a safe Fn can change between passes.
+const KEY_CHANGED: &str = "counting sort: bucket exceeded its count";
 
-
-// Accumulate into a zeroed row.
-fn seq_count_<F: ToPrimitive>(keys: &[F], counts: &mut [DefInt]) {
-    for key in keys {
-        counts[key.to_usize().unwrap()] += 1;
+fn seq_count_<F: ToPrimitive>(
+    keys: &(impl Sequence<Item = F> + ?Sized),
+    range: std::ops::Range<usize>,
+    counts: &mut [DefInt],
+) {
+    for i in range {
+        counts[keys.at(i).to_usize().unwrap()] += 1;
     }
 }
 
 /// # Safety
-/// Each offset must start an exclusive writable range large enough for
-/// this block's occurrences of the corresponding key.
-unsafe fn seq_write_<T: Copy, F: key::BucketKey>(
-    inp: &[T],
-    keys: &[F],
+/// Each offset must address a disjoint writable range of the given count.
+/// All ranges must stay valid for the duration of this block's scatter.
+unsafe fn seq_write_<T: Copy, F: ToPrimitive>(
+    inp: &(impl Sequence<Item = T> + ?Sized),
+    keys: &(impl Sequence<Item = F> + ?Sized),
+    range: std::ops::Range<usize>,
     offsets: &[usize],
+    counts: &[DefInt],
 ) {
-    let mut local_offsets = offsets.to_vec();
-    inp
-        .iter()
-        .zip(keys.iter())
-        .for_each(|(i, k)| {
-            let k = k.to_usize().unwrap();
-            // SAFETY: Advance once per occurrence in the reserved range.
-            unsafe { (local_offsets[k] as *mut T).write(*i); }
-            local_offsets[k] += size_of::<T>();
-        });
+    let mut buckets: Vec<_> = offsets.iter().zip(counts).map(|(&ptr, &len)| {
+        // SAFETY: The caller partitions the output by block and bucket.
+        unsafe { std::slice::from_raw_parts_mut(ptr as *mut MaybeUninit<T>, len as usize) }
+    }).collect();
+    for i in range {
+        let k = keys.at(i).to_usize().unwrap();
+        buckets[k].split_off_first_mut().expect(KEY_CHANGED).write(inp.at(i));
+    }
 }
 
-fn seq_write_down_<T: Copy, F: ToPrimitive>(
-    inp: &[T],
-    out: &mut [MaybeUninit<T>],
-    keys: &[F],
-    offsets: &mut [DefInt]
-) {
-    // Offsets point at the end of each bucket and are filled downwards, so
-    // traverse the input backwards to keep the sort stable (required by LSD
-    // radix sort).
-    inp
-        .iter()
-        .zip(keys.iter())
-        .rev()
-        .for_each(|(i, k)| {
-            let k = k.to_usize().unwrap();
-            offsets[k] -= 1;
-            out[offsets[k] as usize].write(*i);
-        });
-}
-
-// The caller supplies zeroed counts for this pass.
+// Both scratch slices have one entry per bucket. The caller zeroes starts.
 pub(crate) fn seq_count_sort_<T: Copy, F: ToPrimitive>(
-    inp: &[T],
+    inp: &(impl Sequence<Item = T> + ?Sized),
     out: &mut [MaybeUninit<T>],
-    keys: &[F],
-    counts: &mut [DefInt],
-    num_buckets: usize
+    keys: &(impl Sequence<Item = F> + ?Sized),
+    starts: &mut [DefInt],
+    ends: &mut [DefInt],
 ) {
-    seq_count_(&keys[..inp.len()], &mut counts[..num_buckets]);
+    let n = out.len();
+    assert_eq!(starts.len(), ends.len());
+    seq_count_(keys, 0..n, starts);
+    let mut sum = 0;
+    for (start, end) in starts.iter_mut().zip(ends.iter_mut()) {
+        let count = *start;
+        *start = sum;
+        sum += count;
+        *end = sum;
+    }
 
-    // generate offsets
-    let mut s = 0;
-    counts[..num_buckets]
-        .iter_mut()
-        .for_each(|c| {
-            s += *c;
-            *c = s;
-        });
-
-    // send to destination
-    seq_write_down_(inp, out, keys, counts);
+    // Fill downwards in reverse input order to keep the radix pass stable.
+    for i in (0..n).rev() {
+        let k = keys.at(i).to_usize().unwrap();
+        assert!(ends[k] > starts[k], "{}", KEY_CHANGED);
+        ends[k] -= 1;
+        out[ends[k] as usize].write(inp.at(i));
+    }
 }
 
 pub fn seq_count_sort<T: Copy, F: ToPrimitive>(
-    inp: &[T],
+    inp: &(impl Sequence<Item = T> + ?Sized),
     out: &mut [MaybeUninit<T>],
-    keys: &[F],
-    num_buckets: usize
-) -> Vec<DefInt>
-{
-    assert_eq!(inp.len(), out.len());
-    assert_eq!(inp.len(), keys.len());
-    assert!(inp.len() <= DefInt::MAX as usize);
-    let mut counts = vec![0; num_buckets + 1];
-    seq_count_sort_(inp, out, keys, &mut counts, num_buckets);
-    counts[num_buckets] = inp.len() as DefInt;
-    return counts;
+    keys: &(impl Sequence<Item = F> + ?Sized),
+    num_buckets: usize,
+) -> Vec<DefInt> {
+    let n = out.len();
+    assert_eq!(inp.len(), n);
+    assert_eq!(keys.len(), n);
+    assert!(n <= DefInt::MAX as usize);
+    let mut offsets = vec![0; num_buckets + 1];
+    let mut ends = vec![0; num_buckets];
+    seq_count_sort_(inp, out, keys, &mut offsets[..num_buckets], &mut ends);
+    offsets[num_buckets] = n as DefInt;
+    offsets
 }
 
 pub(super) fn count_sort_with_skip<T, F>(
-    inp: &[T],
+    inp: &(impl Sequence<Item = T> + Sync + ?Sized),
     out: &mut [MaybeUninit<T>],
-    keys: &[F],
+    keys: &(impl Sequence<Item = F> + Sync + ?Sized),
     num_buckets: usize,
     _parallelism: f32,
     skip_if_one: bool,
 ) -> (Vec<DefInt>, bool) where
     T: Copy + Send + Sync,
-    F: key::BucketKey,
+    F: ToPrimitive,
 {
-    let n = inp.len();
-    assert_eq!(inp.len(), out.len());
-    assert_eq!(inp.len(), keys.len());
-    assert!(inp.len() <= DefInt::MAX as usize);
+    let n = out.len();
+    assert_eq!(inp.len(), n);
+    assert_eq!(keys.len(), n);
+    assert!(n <= DefInt::MAX as usize);
     if n == 0 { return (vec![], false); }
     let num_threads = rayon::current_num_threads();
 
@@ -171,16 +145,17 @@ pub(super) fn count_sort_with_skip<T, F>(
 
     counts.spare_capacity_mut()[..m]
         .par_chunks_mut(num_buckets)
-        .zip(keys[..n].par_chunks(block_size))
-        .for_each(|(row, keys_chunk)| {
+        .enumerate()
+        .for_each(|(block, row)| {
+            let start = block * block_size;
             // Count locally to avoid false sharing between adjacent rows.
             let mut local = vec![0; num_buckets];
-            seq_count_(keys_chunk, &mut local);
+            seq_count_(keys, start..n.min(start + block_size), &mut local);
             for (slot, count) in row.iter_mut().zip(local) {
                 slot.write(count);
             }
         });
-    // SAFETY: Each key chunk initialized one full, disjoint row.
+    // SAFETY: Each block initialized one full, disjoint row.
     unsafe { counts.set_len(m); }
 
     // Aggregate block counts, including a trailing zero for the scan.
@@ -222,15 +197,17 @@ pub(super) fn count_sort_with_skip<T, F>(
     // SAFETY: All columns have finished, including entries with zero counts.
     unsafe { dest_offsets.set_len(m); }
 
-    // write the results in destination
-    inp
-        .par_chunks(block_size)
-        .zip(keys.par_chunks(block_size))
-        .zip(dest_offsets.par_chunks(num_buckets))
-        .for_each(|((inp_chunk, keys_chunk), dest_chunk)| {
-            // SAFETY: Prefix sums reserve a disjoint range for every
-            // (block, bucket) pair using exactly these keys.
-            unsafe { seq_write_(inp_chunk, keys_chunk, dest_chunk); }
+    // Each block consumes exactly as many slots as it counted. Checking
+    // each bucket's capacity therefore also guarantees full initialization.
+    dest_offsets.par_chunks(num_buckets)
+        .zip(counts.par_chunks(num_buckets))
+        .enumerate()
+        .for_each(|(block, (offsets, row))| {
+            let start = block * block_size;
+            let range = start..n.min(start + block_size);
+            // SAFETY: Prefix sums give each (block, bucket) a disjoint
+            // range in out, sized by the corresponding entry in row.
+            unsafe { seq_write_(inp, keys, range, offsets, row); }
         });
 
     return (bucket_offsets, false);
@@ -239,14 +216,14 @@ pub(super) fn count_sort_with_skip<T, F>(
 /// Always scatter, including when all keys belong to one bucket.
 /// A completed scatter initializes every slot in `out`.
 pub fn count_sort<T, F>(
-    inp: &[T],
+    inp: &(impl Sequence<Item = T> + Sync + ?Sized),
     out: &mut [MaybeUninit<T>],
-    keys: &[F],
+    keys: &(impl Sequence<Item = F> + Sync + ?Sized),
     num_buckets: usize,
     parallelism: f32
 ) -> (Vec<DefInt>, bool) where
     T: Copy + Send + Sync,
-    F: key::BucketKey,
+    F: ToPrimitive,
 {
     count_sort_with_skip(inp, out, keys, num_buckets, parallelism, false)
 }

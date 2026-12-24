@@ -29,6 +29,7 @@ use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
 
 use num_traits::PrimInt;
+use crate::Sequence;
 use crate::utilities::{log2_up, hash64};
 use crate::internal::{quick_sort, bucket_sort};
 use crate::internal::transpose::transpose_buckets;
@@ -87,19 +88,31 @@ where
 }
 
 // Keep an in-place input borrowed only until its blocks have been copied.
-enum Buffers<'a, T> {
+enum Buffers<'a, T, S: ?Sized = [T]> {
     InPlace(&'a mut [T]),
-    Separate(&'a [T], &'a mut [MaybeUninit<T>]),
+    Separate(&'a S, &'a mut [MaybeUninit<T>]),
 }
 
-impl<'a, T: Copy> Buffers<'a, T> {
-    fn input(&self) -> &[T] {
+impl<T: Copy, S: Sequence<Item = T> + ?Sized> Sequence for Buffers<'_, T, S> {
+    type Item = T;
+
+    fn len(&self) -> usize {
         match self {
-            Self::InPlace(a) => a,
-            Self::Separate(a, _) => a,
+            Self::InPlace(a) => a.len(),
+            Self::Separate(_, out) => out.len(),
         }
     }
 
+    #[inline]
+    fn at(&self, i: usize) -> T {
+        match self {
+            Self::InPlace(a) => a[i],
+            Self::Separate(src, _) => src.at(i),
+        }
+    }
+}
+
+impl<'a, T: Copy, S: ?Sized> Buffers<'a, T, S> {
     fn destination(self) -> &'a mut [MaybeUninit<T>] {
         match self {
             // SAFETY: Transposition only writes valid copies, even on unwind.
@@ -109,7 +122,21 @@ impl<'a, T: Copy> Buffers<'a, T> {
     }
 }
 
-pub fn sample_sorted<T, F>(inp: &[T], less: F, stable: bool) -> Vec<T>
+fn copy_block<'a, T: Copy>(
+    src: &(impl Sequence<Item = T> + ?Sized),
+    start: usize,
+    dest: &'a mut [MaybeUninit<T>],
+) -> &'a mut [T] {
+    for (i, slot) in dest.iter_mut().enumerate() {
+        slot.write(src.at(start + i));
+    }
+    // SAFETY: Each slot was written once before exposing the block.
+    unsafe { dest.assume_init_mut() }
+}
+
+pub fn sample_sorted<T, F>(
+    inp: &(impl Sequence<Item = T> + Sync + ?Sized), less: F, stable: bool,
+) -> Vec<T>
 where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
@@ -122,7 +149,9 @@ where
     out
 }
 
-pub fn sample_sort<T, F>(inp: &[T], out: &mut [T], less: F, stable: bool)
+pub fn sample_sort<T, F>(
+    inp: &(impl Sequence<Item = T> + Sync + ?Sized), out: &mut [T], less: F, stable: bool,
+)
 where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
@@ -138,36 +167,39 @@ where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
-    sample_sort_dispatch(Buffers::InPlace(arr), less, stable);
+    sample_sort_dispatch(Buffers::<T>::InPlace(arr), less, stable);
 }
 
-fn sample_sort_dispatch<T, F>(buffers: Buffers<'_, T>, less: F, stable: bool)
+fn sample_sort_dispatch<T, F>(
+    buffers: Buffers<'_, T, impl Sequence<Item = T> + Sync + ?Sized>, less: F, stable: bool,
+)
 where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
-    if buffers.input().len() < u32::MAX as usize {
+    if buffers.len() < u32::MAX as usize {
         sample_sort_::<u32, _, _>(buffers, less, stable);
     } else {
         sample_sort_::<usize, _, _>(buffers, less, stable);
     }
 }
 
-fn sample_sort_<C, T, F>(buffers: Buffers<'_, T>, less: F, stable: bool)
+fn sample_sort_<C, T, F>(
+    buffers: Buffers<'_, T, impl Sequence<Item = T> + Sync + ?Sized>, less: F, stable: bool,
+)
 where
     C: PrimInt + Default + Send + Sync,
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
-    let n = buffers.input().len();
+    let n = buffers.len();
     if n < QUICKSORT_THRESHOLD {
         let out = match buffers {
             Buffers::InPlace(a) => a,
-            Buffers::Separate(src, dest) => dest.write_copy_of_slice(src),
+            Buffers::Separate(src, dest) => copy_block(src, 0, dest),
         };
         seq_sort_inplace(out, less, stable);
     } else {
-        let inp = buffers.input();
         let (bucket_quotient, block_quotient) =
             if size_of::<T>() > 8 { (3, 3) } else { (4, 4) };
         let sqrt = f64::sqrt(n as f64) as usize;
@@ -180,7 +212,7 @@ where
         // generate and sort random samples
         let mut sample_set: Vec<_> = (0..sample_set_size as u64)
             .into_par_iter()
-            .map(|i| inp[hash64(i) as usize % n])
+            .map(|i| buffers.at(hash64(i) as usize % n))
             .collect();
         quick_sort(&mut sample_set, less);
         let pivots: Vec<T> = (0..num_buckets-1)
@@ -193,16 +225,16 @@ where
         assert_eq!(n.div_ceil(block_size), num_blocks);
         tmp.spare_capacity_mut()[..n]
             .par_chunks_mut(block_size)
-            .zip(inp.par_chunks(block_size))
             .zip(counts.spare_capacity_mut()[..m].par_chunks_mut(num_buckets))
-            .for_each(|((dest, src), row)| {
-                let block = dest.write_copy_of_slice(src);
+            .enumerate()
+            .for_each(|(i, (dest, row))| {
+                let block = copy_block(&buffers, i * block_size, dest);
                 seq_sort_inplace(block, less, stable);
                 row.fill(MaybeUninit::new(C::zero()));
                 // SAFETY: Every counter in this row starts at zero.
                 get_bucket_counts(block, &pivots, unsafe { row.assume_init_mut() }, less);
             });
-        // SAFETY: The three iterators have one chunk per block. Each task
+        // SAFETY: Both iterators have one chunk per block. Each task
         // initialized its entire input copy and the corresponding count row.
         unsafe {
             tmp.set_len(n);

@@ -30,7 +30,7 @@ use num_traits::{PrimInt, ToPrimitive};
 
 use crate::primitives::flatten_by_val;
 use crate::utilities::{log2_up, hash64};
-use crate::{DefInt, Timer};
+use crate::{delayed_tabulate, DefInt, Timer};
 use crate::internal::counting_sort::count_sort;
 use crate::internal::integer_sort::integer_sort_;
 
@@ -416,11 +416,7 @@ pub fn collect_reduce_sparse<T, R, HEQ>(
     let gb = GetBucket::new(inp, bits, helper);
 
     let mut b = Vec::<T>::with_capacity(n);
-    #[allow(unused_mut)]
-    let keys: Vec<usize> = (0..n)
-        .into_par_iter()
-        .map(|i| gb.op(&inp[i]))
-        .collect();
+    let keys = delayed_tabulate(n, |i| gb.op(&inp[i]));
     let (bucket_offsets, skipped) = count_sort(
         inp, &mut b.spare_capacity_mut()[..n], &keys, num_buckets, 1.0);
     assert!(!skipped);

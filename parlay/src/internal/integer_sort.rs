@@ -28,7 +28,7 @@ use std::mem::{size_of, MaybeUninit};
 use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
 
-use crate::DefInt;
+use crate::{delayed_tabulate, DefInt};
 use crate::utilities::log2_up;
 use crate::internal::counting_sort::{count_sort_with_skip, seq_count_sort_};
 
@@ -52,7 +52,8 @@ unsafe fn seq_radix_sort_<T: Copy, F: Fn(T) -> DefInt>(
     let mut bit_offset = 0;
     let mut bits = bits;
     while bits > 0 {
-        let mut counts = [0; MAX_BUCKETS + 1];
+        let mut counts = [0; MAX_BUCKETS];
+        let mut ends = [0; MAX_BUCKETS];
         let round_bits = RADIX.min(bits);
         let num_buckets = 1 << round_bits;
         let mask = num_buckets - 1;
@@ -65,10 +66,9 @@ unsafe fn seq_radix_sort_<T: Copy, F: Fn(T) -> DefInt>(
         // SAFETY: The caller initialized the first input. Each completed
         // digit pass initializes the entire source of the next pass.
         let src = unsafe { src.assume_init_ref() };
-        let keys: Vec<_> = src.iter()
-            .map(|&x| (g(x) >> bit_offset) & mask)
-            .collect();
-        seq_count_sort_(src, dst, &keys, &mut counts, num_buckets as usize);
+        let keys = delayed_tabulate(n, |i| (g(src[i]) >> bit_offset) & mask);
+        let buckets = num_buckets as usize;
+        seq_count_sort_(src, dst, &keys, &mut counts[..buckets], &mut ends[..buckets]);
 
         bits = bits - round_bits;
         bit_offset = bit_offset + round_bits;
@@ -148,10 +148,7 @@ unsafe fn integer_sort_r<const IN_PLACE: bool, T, F>(
     // single parallel count sort for few bits
     else if key_bits <= base_bits {
         let mask = (1 << key_bits) - 1;
-        let get_bits: Vec<_> = inp
-            .into_par_iter()
-            .map(|&i| g(i) & mask)
-            .collect();
+        let get_bits = delayed_tabulate(n, |i| g(inp[i]) & mask);
         let num_bkts = if num_buckets == 0 {1 << key_bits} else {num_buckets};
 
         let (offsets, one_bucket) = count_sort_with_skip(
@@ -169,12 +166,10 @@ unsafe fn integer_sort_r<const IN_PLACE: bool, T, F>(
         let num_inner_buckets =
             if return_offsets { 1usize << shift_bits } else { 0 };
         let mask = num_outer_buckets as DefInt - 1;
-        let f = |i: usize| { (g(inp[i]) >> shift_bits) & mask };
-        let get_bits = (0..n).into_par_iter().map(f).collect::<Vec<_>>();
+        let get_bits = delayed_tabulate(n, |i| (g(inp[i]) >> shift_bits) & mask);
 
         let (offsets, one_bucket) = count_sort_with_skip(
             inp, out, &get_bits, num_outer_buckets, parallelism, !return_offsets);
-        drop(get_bits);
 
         // A skipped scatter leaves both buffer roles unchanged.
         if one_bucket {

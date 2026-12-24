@@ -32,7 +32,8 @@ use std::sync::atomic::AtomicBool;
 use parlay::primitives::pack_index;
 #[cfg(feature = "AW_safe")]
 use parlay::primitives::pack_index_by;
-use parlay::internal::sample_sort_inplace;
+use parlay::delayed_tabulate;
+use parlay::internal::sample_sorted;
 use crate::{DefInt, DefIntS};
 use crate::graph::WghEdgeArray;
 use crate::msf::serial_msf::IndexedEdge;
@@ -57,18 +58,9 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
     let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
     let m = wea.m;
     let n = wea.n;
-    let mut iwea: Vec<_> = (0..m)
-        .into_par_iter()
-        .map(|i| IndexedEdge::new(wea[i], i as u32))
-        .collect();
-    t.next("tag_edges");
-
-    sample_sort_inplace(
-        &mut iwea,
-        cmp_idx_edge,
-        false
-    );
-    t.next("sort");
+    let edges = delayed_tabulate(m, |i| IndexedEdge::new(wea[i], i as u32));
+    let mut iwea = sample_sorted(&edges, cmp_idx_edge, false);
+    t.next("sort_edges");
 
     #[cfg(not(feature = "AW_safe"))]
     let uf = UnionFind::new(n);
@@ -89,7 +81,7 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
         .into_par_iter()
         .map(|_| Reservation::new())
         .collect();
-    let _iwea_ptr = iwea.as_ptr() as usize;
+    let _iwea_ptr = iwea.as_mut_ptr() as usize;
 
     #[cfg(not(feature = "AW_safe"))]
     let reserve = |i: usize| {
