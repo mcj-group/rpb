@@ -47,8 +47,7 @@ impl Default for IndexedEdge {
 
 #[inline(always)]
 fn cmp_idx_edge(a: &IndexedEdge, b: &IndexedEdge) -> Ordering {
-    if a.w < b.w || (a.w == b.w && a.id < b.id) { Ordering::Less }
-    else { Ordering::Greater }
+    a.w.partial_cmp(&b.w).expect("NaN edge weight").then_with(|| a.id.cmp(&b.id))
 }
 
 fn union_find_loop(es: &[IndexedEdge], m: usize, uf: &mut UnionFind, msf: &mut Vec<DefInt>) {
@@ -71,7 +70,7 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
         .collect();
 
     let l = min(4*n/3, m);
-    wea.select_nth_unstable_by(if l==m {l-1} else {l}, cmp_idx_edge);
+    if l < m { wea.select_nth_unstable_by(l, cmp_idx_edge); }
     wea[..l].sort_by(cmp_idx_edge);
 
     let mut uf = UnionFind::new(n);
@@ -82,8 +81,10 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
     for i in l..m {
         let u = uf.find(wea[i].u as DefIntS);
         let v = uf.find(wea[i].v as DefIntS);
-        if u != v { wea[l + k] = wea[i]; }
-        k += 1;
+        if u != v {
+            wea[l + k] = wea[i];
+            k += 1;
+        }
     }
 
     wea[l..l+k].sort_by(cmp_idx_edge);
