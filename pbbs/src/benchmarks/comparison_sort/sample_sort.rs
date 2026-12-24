@@ -1,4 +1,3 @@
-pub fn comp_sort<T, F>(
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -25,15 +24,12 @@ pub fn comp_sort<T, F>(
 // SOFTWARE.
 // ============================================================================
 
-    inp: &mut [T],
-    cmp: F,
-    stable: bool
-) where
-    T: Copy + Send + Sync,
+pub fn comp_sort<T, F>(inp: &[T], cmp: F, stable: bool) -> Vec<T>
+where
+    T: Copy + Send + Sync + Default,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
-    let inp_alias = unsafe {
-        (inp as *const [T]).as_ref().unwrap()
-    };
-    parlay::internal::sample_sort(inp_alias, inp, cmp, stable);
+    let mut out = vec![T::default(); inp.len()];
+    parlay::internal::sample_sort(inp, &mut out, cmp, stable);
+    out
 }

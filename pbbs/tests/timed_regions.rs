@@ -6,6 +6,7 @@ mod time_loop;
 use rayon::ThreadPoolBuilder;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::fs;
 use std::process::Command;
 use std::thread::sleep;
@@ -21,7 +22,8 @@ fn child(warmup: bool) {
     pool.install(|| sleep(EXCLUDED));
     let calls = Cell::new(0);
     let computation_ns = RefCell::new(Vec::new());
-    let mean = time_loop::time_loop(
+    let live = Rc::new(());
+    let (last, mean) = time_loop::time_loop_with_setup(
         "test",
         ROUNDS,
         if warmup {
@@ -29,8 +31,12 @@ fn child(warmup: bool) {
         } else {
             Duration::ZERO
         },
-        || pool.install(|| sleep(EXCLUDED)),
         || {
+            // The previous result (including warm-up) must be gone before setup.
+            assert_eq!(Rc::strong_count(&live), 1);
+            pool.install(|| sleep(EXCLUDED));
+        },
+        |_| {
             let start = Instant::now();
             pool.install(|| sleep(Duration::from_millis(20)));
             let elapsed = start.elapsed();
@@ -38,10 +44,14 @@ fn child(warmup: bool) {
                 computation_ns.borrow_mut().push(elapsed.as_nanos() as u64);
             }
             calls.set(calls.get() + 1);
+            (calls.get(), Rc::clone(&live))
         },
         || pool.install(|| sleep(EXCLUDED)),
     );
     // Setup exceeds the warmup duration, so exactly one warmup is expected.
+    assert_eq!(last.0, calls.get());
+    assert_eq!(Rc::strong_count(&live), 2);
+    drop(last);
     assert_eq!(calls.get(), ROUNDS + usize::from(warmup));
     let computation_ns = computation_ns.into_inner();
     assert_eq!(computation_ns.len(), ROUNDS);

@@ -63,20 +63,18 @@ pub fn run(
         Algs::INCMOD => { inc_msf_mod::minimum_spanning_forest },
     };
 
-    let mut r = vec![];
-    let mut ea_copy = ea.clone();
-    let ea_copy_shadow = unsafe {
-        (&ea_copy as *const WghEdgeArray).as_ref().unwrap()
+    let run = |input: &WghEdgeArray| {
+        let mut result = Vec::new();
+        sf(input, &mut result);
+        result
     };
-    let mean = time_loop(
-        "msf",
-        rounds,
-        Duration::new(1, 0),
-        || { if alg == Algs::INCMOD { ea_copy = ea.clone(); }},
-        || { sf(&ea_copy_shadow, &mut r); },
-        || {}
-    );
-    (r, mean)
+    let delay = Duration::from_secs(1);
+    if alg == Algs::INCMOD {
+        // Only incmod modifies input edges. Clone them outside the timed region.
+        time_loop::time_loop_with_setup("msf", rounds, delay, || ea.clone(), |copy| run(copy), || {})
+    } else {
+        time_loop("msf", rounds, delay, || run(&ea))
+    }
 }
 
 fn main() {

@@ -53,19 +53,11 @@ pub fn run(
         Algs::PARRADIX => isort::parallel_radix_sort::int_sort,
     };
 
-    let mut r = parlay::maybe_uninit_vec![];
-    let r_ptr = &r as *const Vec<u32> as usize;
-
-    let mean = time_loop(
-        "isort",
-        rounds,
-        Duration::new(1, 0),
-        || { unsafe { *(r_ptr as *mut Vec<u32>).as_mut().unwrap() = vec![];}},
-        || { f(&g, bits, &mut r); },
-        || {}
-    );
-
-    (r, mean)
+    time_loop("isort", rounds, Duration::from_secs(1), || {
+        let mut result = Vec::new();
+        f(g, bits, &mut result);
+        result
+    })
 }
 
 fn main() {

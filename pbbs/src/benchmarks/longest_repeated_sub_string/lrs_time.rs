@@ -53,17 +53,7 @@ pub fn run(
         Algs::Doubling => {doubling::lrs},
     };
 
-    let mut r = (0, 0, 0);
-
-    let mean = time_loop(
-        "lrs",
-        rounds,
-        Duration::new(2, 0),
-        || {},
-        || { r = f(&inp); },
-        || {}
-    );
-    (r, mean)
+    time_loop("lrs", rounds, Duration::from_secs(2), || f(inp))
 }
 
 fn main() {

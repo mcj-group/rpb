@@ -45,17 +45,7 @@ pub fn run(alg: Algs, rounds: usize, inp: &[DefChar]) -> (Vec<DefChar>, Duration
         Algs::ListRank => {bw::list_rank::bw_decode},
     };
 
-    let mut r = vec![];
-
-    let mean = time_loop(
-        "bw",
-        rounds,
-        Duration::new(1, 0),
-        || {},
-        || { r = f(&inp); },
-        || {}
-    );
-    (r, mean)
+    time_loop("bw", rounds, Duration::from_secs(1), || f(inp))
 }
 
 fn main() {

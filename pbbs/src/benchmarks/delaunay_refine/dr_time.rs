@@ -53,16 +53,11 @@ pub fn run(
         Algs::INCREMENTAL => incremental::refine,
     };
 
-    let mut r = Triangles { p: vec![], t: vec![] };
-    let mean = time_loop(
-        "dr",
-        rounds,
-        Duration::new(1, 0),
-        || {},
-        || { f(tris, &mut r); },
-        || {}
-    );
-    (r, mean)
+    time_loop("dr", rounds, Duration::from_secs(1), || {
+        let mut result = Triangles::new(Vec::new(), Vec::new());
+        f(tris, &mut result);
+        result
+    })
 }
 
 fn main() {

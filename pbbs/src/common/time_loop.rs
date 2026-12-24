@@ -29,42 +29,54 @@ use std::time::Duration;
 use parlay::Timer;
 
 
-/// Runs a function `runf` for `r` times and returns the mean time.
-/// Before each run, `initf` is called and after each run `endf` is called.
-/// `delay` is the minimum time of warm-up.
-/// With `sched-stats`, records one snapshot per measured computation as
-/// `<name>/iteration/<1-based index>`. Setup, warm-up, reporting and cleanup
-/// are excluded. Call from the process's main thread, outside a Rayon pool;
-/// `runf` must finish all of its parallel work before returning.
-pub fn time_loop<S, W, T>(
+/// Time a computation that returns a fresh result. Only the last result survives.
+#[allow(dead_code)]
+pub fn time_loop<R>(
     name: &str,
-    r: usize,
+    rounds: usize,
     delay: Duration,
-    mut initf: S,
-    mut runf: W,
-    mut endf: T
-) -> Duration
-where
-    S: FnMut(),
-    W: FnMut(),
-    T: FnMut(),
-{
+    mut runf: impl FnMut() -> R,
+) -> (R, Duration) {
+    time_loop_with_setup(name, rounds, delay, || (), |_| runf(), || {})
+}
+
+/// Drop the previous result before setup, including across the warm-up boundary.
+/// Each run borrows the input returned by initf. Only runf is timed. Setup,
+/// input cleanup and reporting stay outside the per-iteration timer and
+/// scheduler snapshots. Call on the main thread, outside a worker pool, and
+/// finish all parallel work before returning from runf.
+pub fn time_loop_with_setup<I, R>(
+    name: &str,
+    rounds: usize,
+    delay: Duration,
+    mut initf: impl FnMut() -> I,
+    mut runf: impl FnMut(&mut I) -> R,
+    mut endf: impl FnMut(),
+) -> (R, Duration) {
+    assert!(rounds > 0, "at least one measured round is required");
+    let mut result = None;
     let mut t = Timer::new(name);
     let mut ot = Timer::new("OutLoopTime");
 
     t.start();
-    while t.total_time() < delay { initf(); runf(); endf(); }
+    while t.total_time() < delay {
+        drop(result.take());
+        let mut input = initf();
+        result = Some(runf(&mut input));
+        endf();
+    }
     t.reset();
 
     ot.start();
-    for _iteration in 0..r {
-        initf();
+    for _iteration in 0..rounds {
+        drop(result.take());
+        let mut input = initf();
         // Discard loading, warm-up, and work between measured iterations.
         #[cfg(feature = "sched-stats")]
         drop(rayon::sched_stats::snapshot_and_reset());
 
         t.start();
-        runf();
+        let current = runf(&mut input);
         let elapsed = t.stop();
 
         // Capture before printing or cleanup, with all instrumentation calls
@@ -78,11 +90,13 @@ where
             ).expect("failed to record Rayon computation statistics");
         }
 
+        result = Some(current);
         t.report(elapsed, "");
         endf();
     }
     ot.stop();
     ot.total();
 
-    t.total_time() / r as u32
+    let last = result.expect("missing measured result");
+    (last, t.total_time() / rounds as u32)
 }

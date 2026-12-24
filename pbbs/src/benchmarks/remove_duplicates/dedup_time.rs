@@ -42,18 +42,11 @@ pub fn run(alg: Algs, rounds: usize, arr: &[u32]) -> (Vec<u32>, Duration) {
         Algs::PARHASH => {parlay_hash::dedup},
     };
 
-    let mut r = vec![];
-    let r_ptr = &r as *const Vec<u32> as usize;
-
-    let mean = time_loop(
-        "dedup",
-        rounds,
-        Duration::new(1, 0),
-        || { unsafe { *(r_ptr as *mut Vec<u32>).as_mut().unwrap() = vec![]; } },
-        || { f(&arr, &mut r); },
-        || {}
-    );
-    (r, mean)
+    time_loop("dedup", rounds, Duration::from_secs(1), || {
+        let mut result = Vec::new();
+        f(arr, &mut result);
+        result
+    })
 }
 
 fn main() {

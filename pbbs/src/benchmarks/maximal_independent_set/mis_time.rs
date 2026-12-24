@@ -54,17 +54,7 @@ pub fn run(alg: Algs, rounds: usize, g: Graph) -> (Vec<u8>, Duration) {
         Algs::RUSTINC => rusty_incremental_mis::maximal_independent_set,
     };
 
-    let mut r = vec![];
-
-    let mean = time_loop(
-        "mis",
-        rounds,
-        Duration::new(1, 0),
-        || {},
-        || { r = mis(&g); },
-        || {}
-    );
-    (r, mean)
+    time_loop("mis", rounds, Duration::from_secs(1), || mis(&g))
 }
 
 fn main() {
