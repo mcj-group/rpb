@@ -80,10 +80,16 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
     #[cfg(not(feature = "AW_safe"))]
     let msf_flags = vec![false; m];
     #[cfg(feature = "AW_safe")]
-    let msf_flags: Vec<_> = (0..m).map(|_| AtomicBool::new(false)).collect();
+    let msf_flags: Vec<_> = (0..m)
+        .into_par_iter()
+        .map(|_| AtomicBool::new(false))
+        .collect();
     let _msf_flags_ptr = msf_flags.as_ptr() as usize;
 
-    let rs: Vec<Reservation> = (0..n).map(|_| Reservation::new()).collect();
+    let rs: Vec<_> = (0..n)
+        .into_par_iter()
+        .map(|_| Reservation::new())
+        .collect();
     let _iwea_ptr = iwea.as_ptr() as usize;
 
     #[cfg(not(feature = "AW_safe"))]

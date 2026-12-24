@@ -29,6 +29,7 @@
 use std::mem::swap;
 use std::sync::atomic::Ordering;
 
+use rayon::prelude::*;
 use atomics::atomic_cas;
 use crate::{DefIntS, DefAtomIntS};
 
@@ -87,7 +88,8 @@ pub struct AtomicUnionFind {
 
 impl AtomicUnionFind {
     pub fn new(n: usize) -> Self {
-        Self { parents: (0..n).map(|_| DefAtomIntS::new(-1)).collect() }
+        let parents = (0..n).into_par_iter().map(|_| DefAtomIntS::new(-1)).collect();
+        Self { parents }
     }
 
     fn is_root(&self, u: DefIntS) -> bool {

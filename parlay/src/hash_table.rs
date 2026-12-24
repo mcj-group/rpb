@@ -81,10 +81,9 @@ impl<'a, H: HashHelper> HashTable<H>
 
     pub fn new(size: usize, load: f64) -> Self {
         let m = (size as f64 * load) as usize + 100;
-        Self {
-            m,
-            ta: vec![H::empty(); m]
-        }
+        let empty = H::empty();
+        let ta = (0..m).into_par_iter().map(|_| empty).collect();
+        Self { m, ta }
     }
 
     pub fn insert(&self, mut v: H::ET) -> bool {
