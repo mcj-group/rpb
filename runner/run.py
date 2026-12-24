@@ -209,12 +209,14 @@ def run(command: list[str], workers: int) -> tuple[int, float | None]:
     return returncode, mean
 
 # runs the PBBS checker on a benchmark's output; returns "passed" or "failed"
-def check(name: str, input_path: Path, output_path: Path) -> str:
+def check(name: str, input_path: Path, output_path: Path, buckets: int | None = None) -> str:
     checker = CHECKERS[name]
     if not checker.is_file():
         print(f"error: checker not found: {checker}", file=sys.stderr)
         return "failed"
     command = [str(checker), str(input_path), str(output_path)]
+    if name == "hist" and buckets is not None:
+        command.append(str(buckets))
     print_command("check", command)
     try:
         returncode = subprocess.run(command, cwd=ROOT).returncode
@@ -244,7 +246,7 @@ def execute(
         status, mean = run(command, workers)
         check_result = ""
         if status == 0 and output_path is not None and name in CHECKERS:
-            check_result = check(name, input_paths[name], output_path)
+            check_result = check(name, input_paths[name], output_path, config.get("buckets"))
         rows.append({
             "benchmark": name,
             "mean_seconds": "" if mean is None else f"{mean:.9f}",
