@@ -61,7 +61,7 @@ pub fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefInt> {
     t.next("head");
 
     // keep indices for which we do not yet know their LCP (i.e. LCP >= len)
-    let mut remain = Vec::<u32>::new();
+    let mut remain = Vec::<usize>::new();
     pack_index(
         &l.par_iter().map(|&li| li as usize == n).collect::<Vec<bool>>(),
         &mut remain
@@ -99,7 +99,6 @@ pub fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefInt> {
         t.next("make range");
 
         remain = remain.into_par_iter().filter(|&i| {
-            let i = i as usize;
             if sa[i] as usize + len >= n {
                 unsafe {(l.as_ptr() as *mut DefInt).add(i).write(len as DefInt);}
                 return false;
@@ -153,7 +152,7 @@ pub fn atomic_lcp(s: &[DefChar], sa: &[DefAtomInt]) -> Vec<DefAtomInt> {
     t.next("head");
 
     // keep indices for which we do not yet know their LCP (i.e. LCP >= len)
-    let mut remain = Vec::<u32>::new();
+    let mut remain = Vec::<usize>::new();
     pack_index(
         &l.par_iter().map(|li| li.load(ORDER) as usize == n).collect::<Vec<bool>>(),
         &mut remain
@@ -183,7 +182,6 @@ pub fn atomic_lcp(s: &[DefChar], sa: &[DefAtomInt]) -> Vec<DefAtomInt> {
         t.next("make range");
 
         remain = remain.into_par_iter().filter(|&i| {
-            let i = i as usize;
             let left = sa[i].load(ORDER) as usize;
             if left + len >= n {
                 l[i].store(len as DefInt, ORDER);
