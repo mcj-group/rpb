@@ -103,11 +103,11 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
     {
         // initialization:
         let (s, e) = (self.start, self.end);
-        let _max_tries = 100 + 200 * granularity;
+        let max_tries = 100 + 200 * granularity;
         let max_round_size = (e - s) / granularity + 1;
-        let mut current_round_size = max_round_size / 4;
+        let mut current_round_size = (max_round_size / 4).max(1);
         let (
-            mut _round,
+            mut round,
             mut number_keep,
             mut total_processed,
             mut number_done
@@ -121,9 +121,9 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
 
         // main loop:
         while number_done < e {
-            // if round > max_tries {
-            //     return Err("Too many iterations.".to_string());
-            // } else { round += 1; }
+            if round > max_tries {
+                return Err("too many iterations.".to_string());
+            } else { round += 1; }
             let size = min(current_round_size, e - number_done);
             total_processed += size;
 
@@ -214,7 +214,7 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
         let (s, e) = (self.start, self.end);
         let max_tries = 100 + 200 * granularity;
         let max_round_size = (e-s) / granularity + 1;
-        let mut current_round_size = max_round_size / 4;
+        let mut current_round_size = (max_round_size / 4).max(1);
         let (
             mut round,
             mut number_keep,
