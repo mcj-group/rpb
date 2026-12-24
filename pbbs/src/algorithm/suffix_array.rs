@@ -235,7 +235,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
                     let ci = &mut ci[..l as usize];
                     ci
                         .par_iter_mut()
-                        .with_gran(128)
+                        .with_gran(100)
                         .for_each(|c| {
                             let o = (c.1 + offset) as usize;
                             c.0 = if o >= n { 0 } else { ranks[o] };
@@ -260,7 +260,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
                     // grab rank from offset locations ahead
                     ci
                         .par_iter_mut()
-                        .with_gran(128)
+                        .with_gran(100)
                         .for_each(|cj| {
                             let o = (cj.1 + offset) as usize;
                             cj.0 = if o >= n { 0 } else { ranks[o] };
@@ -289,6 +289,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
             seg_outs
                 .par_ind_chunks_mut(&offsets)
                 .zip(segs.par_iter())
+                .with_gran(100)
                 .for_each(|(seg_out, seg)| {
                     let start = seg.s as usize;
                     let l = seg.l as usize;
@@ -314,7 +315,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
                         &c[start..start+l]);
                     }
             };
-            (0..n_segs).into_par_iter().with_gran(128).for_each(f);
+            (0..n_segs).into_par_iter().with_gran(100).for_each(f);
         }
         t.next("split");
 
@@ -472,7 +473,7 @@ pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
                     let ci = &mut ci[..l as usize];
                     ci
                         .par_iter_mut()
-                        .with_gran(128)
+                        .with_gran(100)
                         .for_each(|c| {
                             let o = (c.1 + offset) as usize;
                             c.0 = if o >= n { 0 } else { ranks[o].load(ORDER) };
@@ -497,7 +498,7 @@ pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
                     // grab rank from offset locations ahead
                     ci
                         .par_iter_mut()
-                        .with_gran(128)
+                        .with_gran(100)
                         .for_each(|cj| {
                             let o = (cj.1 + offset) as usize;
                             cj.0 = if o >= n { 0 } else { ranks[o].load(ORDER) };
@@ -518,6 +519,7 @@ pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
             seg_outs
                 .par_ind_chunks_mut(&offsets)
                 .zip(segs.par_iter())
+                .with_gran(100)
                 .for_each(|(seg_out, seg)| {
                     let start = seg.s as usize;
                     let l = seg.l as usize;
@@ -546,7 +548,7 @@ pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
                         &c[start..start+l]);
                     }
             };
-            (0..n_segs).into_par_iter().with_gran(128).for_each(f);
+            (0..n_segs).into_par_iter().with_gran(100).for_each(f);
         }
         t.next("split");
 
