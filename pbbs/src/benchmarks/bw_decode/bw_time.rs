@@ -66,6 +66,7 @@ fn main() {
     let encoded = bw_encode(&arr);
 
     let (r, d) = run(args.algorithm, args.rounds, &encoded);
+    assert!(r == arr, "BW decode did not reproduce the original input");
 
     finalize!(
         args,
