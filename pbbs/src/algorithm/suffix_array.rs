@@ -133,14 +133,48 @@ fn split_segment_top(
     c
 }
 
+// Assign dense ranks starting at 1. Zero is reserved for the end of a suffix.
+fn pack_prefixes(ss: &[DefChar], flags: &mut [DefInt]) -> (Vec<u128>, DefInt) {
+    let mut m = 1;
+    for flag in flags.iter_mut() {
+        let present = *flag;
+        *flag = m;
+        m += present;
+    }
+
+    // Reserve 96 bits for characters and 32 for the suffix position.
+    let nchars = (96.0 / (m as f64).log2()).floor() as usize;
+    let n = ss.len();
+    let padded = (0..n + nchars - 1).into_par_iter();
+    let rank = |i: usize| if i < n { flags[ss[i] as usize] } else { 0 };
+
+    fn pack<T: Copy + Sync + Into<u128>>(s: &[T], n: usize, m: u128, nchars: usize) -> Vec<u128> {
+        (0..n).into_par_iter().map(|i| {
+            let mut r = s[i].into();
+            for j in 1..nchars {
+                r = r * m + s[i + j].into();
+            }
+            (r << 32) + i as u128
+        }).collect()
+    }
+
+    // Keep byte-sized ranks unless all 256 byte values occur.
+    let keys = if m <= 256 {
+        let s: Vec<_> = padded.map(|i| rank(i) as u8).collect();
+        pack(&s, n, m as u128, nchars)
+    } else {
+        let s: Vec<_> = padded.map(|i| rank(i) as u16).collect();
+        pack(&s, n, m as u128, nchars)
+    };
+    (keys, nchars as DefInt)
+}
+
 #[allow(dead_code)]
 pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
     let mut t = Timer::new("sa"); //t.start();
     let n = ss.len();
 
-    // renumber characters densely
-    // start numbering at 1 leaving 0 to indicate end-of-string
-    let pad = 48;
+    if n == 0 { return; }
     let mut flags = vec![DefInt::default(); 256];
     #[cfg(feature = "AW_safe")]
     {
@@ -168,28 +202,7 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
         (0..n).into_par_iter().with_gran(1024).for_each(f);
     }
 
-    let m = scan_inplace(&mut flags, false, |a, b| a + b);
-
-
-    // pad the end of string with 0s
-    let s: Vec<_> = (0..n+pad)
-        .into_par_iter()
-        .map(|i| if i < n { flags[ss[i] as usize] as u8 } else { 0 })
-        .collect();
-
-    // pack characters into 128-bit word, along with the location i
-    // 96 bits for characters, and 32 for location
-    let logm = (m as f64).log2();
-    let nchars = (96.0/logm).floor() as DefInt;
-    let mut cl: Vec<_> = (0..n)
-            .into_par_iter()
-            .map(|i| {
-            let mut r = s[i] as u128;
-            for j in 1..nchars {
-                r = r * (m as u128) + (s[i+j as usize] as u128);
-            }
-            (r << 32) + i as u128
-        }).collect();
+    let (mut cl, nchars) = pack_prefixes(ss, &mut flags);
     t.next("copy into 128bit int");
 
     // sort based on packed words
@@ -199,7 +212,7 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
     // identify segments of equal values
     let mut seg_outs = maybe_uninit_vec![Seg { s: 0, l: 0 }; n];
     let mut c = split_segment_top(&mut seg_outs, ranks, &cl);
-    cl.clear();
+    drop(cl);
     t.next("split top");
 
     let mut round = 0;
@@ -429,9 +442,7 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
     let mut t = Timer::new("sa"); //t.start();
     let n = ss.len();
 
-    // renumber characters densely
-    // start numbering at 1 leaving 0 to indicate end-of-string
-    let pad = 48;
+    if n == 0 { return; }
     let mut flags = vec![DefInt::default(); 256];
     #[cfg(feature = "AW_safe")]
     {
@@ -459,28 +470,7 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
         (0..n).into_par_iter().with_gran(1024).for_each(f);
     }
 
-    let m = scan_inplace(&mut flags, false, |a, b| a + b);
-
-
-    // pad the end of string with 0s
-    let s: Vec<_> = (0..n+pad)
-        .into_par_iter()
-        .map(|i| if i < n { flags[ss[i] as usize] as u8 } else { 0 })
-        .collect();
-
-    // pack characters into 128-bit word, along with the location i
-    // 96 bits for characters, and 32 for location
-    let logm = (m as f64).log2();
-    let nchars = (96.0/logm).floor() as DefInt;
-    let mut cl: Vec<_> = (0..n)
-            .into_par_iter()
-            .map(|i| {
-            let mut r = s[i] as u128;
-            for j in 1..nchars {
-                r = r * (m as u128) + (s[i+j as usize] as u128);
-            }
-            (r << 32) + i as u128
-        }).collect();
+    let (mut cl, nchars) = pack_prefixes(ss, &mut flags);
     t.next("copy into 128bit int");
 
     // sort based on packed words
@@ -490,7 +480,7 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
     // identify segments of equal values
     let mut seg_outs = maybe_uninit_vec![Seg { s: 0, l: 0 }; n];
     let mut c = atomic_split_segment_top(&mut seg_outs, ranks, &cl);
-    cl.clear();
+    drop(cl);
     t.next("split top");
 
     let mut round = 0;
