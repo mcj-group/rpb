@@ -65,7 +65,7 @@ impl UnionFind {
 
     pub fn union_roots(&mut self, u: DefIntS, v: DefIntS) {
         let (mut u, mut v) = (u as usize, v as usize);
-        if self.parents[u] < self.parents[v]{
+        if self.parents[v] < self.parents[u] {
             swap(&mut u, &mut v);
         };
         self.parents[u] += self.parents[v];
@@ -113,7 +113,7 @@ impl AtomicUnionFind {
 
     pub fn union_roots(&self, u: DefIntS, v: DefIntS) {
         let (mut u, mut v) = (u as usize, v as usize);
-        if self.parents[u].load(ORD) < self.parents[v].load(ORD) {
+        if self.parents[v].load(ORD) < self.parents[u].load(ORD) {
             swap(&mut u, &mut v);
         };
         self.parents[u].fetch_add(self.parents[v].load(ORD), ORD);
