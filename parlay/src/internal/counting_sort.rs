@@ -227,10 +227,6 @@ pub fn count_sort<T, F>(
     T: Copy + Send + Sync,
     F: ToPrimitive + Sync,
 {
-    #[cfg(feature = "AW_safe")]
-    eprintln!("AW_safe cannot be used with count_sort for now. \
-        Switched to unsafe AW.");
-
     let n = inp.len();
     debug_assert_eq!(n, out.len());
     debug_assert_eq!(n, keys.len());

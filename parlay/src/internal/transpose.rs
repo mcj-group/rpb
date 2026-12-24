@@ -42,10 +42,6 @@ struct Transpose<'a, T> { a: &'a [T], b: &'a mut [T] }
 impl<'a, T: Copy + Send + Sync> Transpose<'a, T>
 {
     fn new(a: &'a [T], b: &'a mut [T]) -> Self {
-        #[cfg(feature = "AW_safe")]
-        eprintln!("AW_safe cannot be used with count_sort for now. \
-            Switched to unafe AW.");
-
         Self { a, b }
     }
 

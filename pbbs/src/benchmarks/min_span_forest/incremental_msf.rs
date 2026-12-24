@@ -51,25 +51,21 @@ fn cmp_idx_edge(a: IndexedEdge, b: IndexedEdge) -> bool {
 }
 
 pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
-    #[cfg(feature = "AW_safe")]
-    eprintln!("WARNING: AW_safe is enabled, \
-        but this algorithm has an array that requires synchronization.");
-
-    let mut t = parlay::Timer::new("msf"); t.start();
+    let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
     let m = wea.m;
     let n = wea.n;
     let mut iwea: Vec<_> = (0..m)
         .into_par_iter()
         .map(|i| IndexedEdge::new(wea[i], i as u32))
         .collect();
-    t.next("Creating IWEA");
+    t.next("tag_edges");
 
     sample_sort_inplace(
         &mut iwea,
         cmp_idx_edge,
         false
     );
-    t.next("Sorting");
+    t.next("sort");
 
     #[cfg(not(feature = "AW_safe"))]
     let uf = UnionFind::new(n);
@@ -160,12 +156,12 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
     };
 
     let (rcs, ccs) = (Some(1024), Some(2048));
-    t.next("Initializations");
+    t.next("init");
 
     (0..iwea.len())
         .spec_for(reserve, commit, 20, rcs, ccs)
         .expect("failed speculative for");
-    t.next("Specualtive For");
+    t.next("speculative_for");
 
     #[cfg(feature = "AW_safe")]
     let msf_flags: Vec<_> = msf_flags
@@ -174,5 +170,5 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
         .collect();
 
     pack_index(&msf_flags, dest);
-    t.next("Packing");
+    t.next("pack");
 }

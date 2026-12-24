@@ -63,11 +63,6 @@ fn union_find_loop(es: &[IndexedEdge], m: usize, uf: &mut UnionFind, msf: &mut V
 }
 
 pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
-    eprintln!(
-        "Serial MSF has an unidentified bug on some inputs. \
-        It's better not to use this function."
-    );
-
     let m = wea.m;
     let n = wea.n;
 

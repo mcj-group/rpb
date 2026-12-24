@@ -45,6 +45,8 @@ pub fn run(alg: Algs, rounds: usize, inp: &[DefChar]) -> (Vec<DefChar>, Duration
         Algs::ListRank => {bw::list_rank::bw_decode},
     };
 
+    #[cfg(feature = "AW_safe")]
+    eprintln!("Warning: AW_safe does not cover counting-sort scatter writes.");
     time_loop("bw", rounds, Duration::from_secs(1), || f(inp))
 }
 

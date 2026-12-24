@@ -57,6 +57,14 @@ pub fn run(
     ea: WghEdgeArray
 ) -> (Vec<DefInt>, Duration)
 {
+    if alg == Algs::SERIAL {
+        eprintln!("Warning: serial MSF has a known issue on some inputs.");
+    }
+    #[cfg(feature = "AW_safe")]
+    if alg != Algs::SERIAL {
+        eprintln!("Warning: AW_safe does not cover all MSF edge updates or sample-sort transpose writes.");
+    }
+
     let sf = match alg {
         Algs::SERIAL => { serial_msf::minimum_spanning_forest },
         Algs::INCREMENTAL => { incremental_msf::minimum_spanning_forest },

@@ -42,6 +42,8 @@ pub fn run(alg: Algs, rounds: usize, arr: &[u32]) -> (Vec<u32>, Duration) {
         Algs::PARHASH => {parlay_hash::dedup},
     };
 
+    #[cfg(feature = "AW_safe")]
+    eprintln!("Warning: AW_safe does not cover counting-sort scatter writes.");
     time_loop("dedup", rounds, Duration::from_secs(1), || {
         let mut result = Vec::new();
         f(arr, &mut result);

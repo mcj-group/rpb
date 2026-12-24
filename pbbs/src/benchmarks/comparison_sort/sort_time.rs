@@ -65,6 +65,8 @@ pub fn run<T, F>(
         Algs::QUICK     => comparison_sort::quick_sort::comp_sort,
         Algs::BUCKET    => comparison_sort::bucket_sort::comp_sort,
         Algs::SAMPLE => {
+            #[cfg(feature = "AW_safe")]
+            eprintln!("Warning: AW_safe does not cover sample-sort transpose writes.");
             return time_loop("sort", rounds, delay, || {
                 comparison_sort::sample_sort::comp_sort(inp, less, stable)
             });

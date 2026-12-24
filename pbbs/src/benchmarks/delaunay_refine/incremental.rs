@@ -29,7 +29,8 @@ use rayon::prelude::*;
 
 use parlay::hash_table::*;
 use parlay::utilities::hash64;
-use parlay::{make_mut, Timer};
+use parlay::make_mut;
+use crate::time_loop::diagnostics::{progress, PhaseTimer};
 use parlay::primitives::{pack, nc_pack, pack_index};
 use crate::common::topology::*;
 use crate::common::geometry::*;
@@ -349,7 +350,7 @@ fn add_refining_vertices<'a>(
 static QSIZE: usize = 20000;
 
 fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
-    let mut t = Timer::new("dr"); t.start();
+    let mut t = PhaseTimer::new();
     let expand_factor = 4;
     let n = tris.num_points();
     let m = tris.num_triangles();
@@ -359,7 +360,7 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
 
     let (mut triangles, mut vertices) =
         topology_from_triangles(tris, extra_vertices);
-    t.next("from Triangles");
+    t.next("from_triangles");
 
     //  set up extra triangles
     triangles[m..total_triangles]
@@ -401,7 +402,7 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
         .into_par_iter()
         .map(|_| Qs::new())
         .collect();
-    t.next("Start");
+    t.next("start");
 
     // Each iteration processes all bad triangles from the workQ while
     // adding new bad triangles to a new queue
@@ -414,7 +415,8 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
         pack(&bad_tt, &flags, &mut bad_t);
         let num_bad = bad_t.len();
 
-        println!("numBad = {num_bad}  out of {}", bad_tt.len());
+        progress("numBad", num_bad);
+        progress("queued", bad_tt.len());
         if num_bad == 0 { break; }
         if num_points + num_bad > total_vertices {
             panic!("ran out of vertices");
@@ -455,7 +457,9 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
         num_triangs += 2 * num_bad;
     }
     t.next("refinement");
-    println!("{num_triangs} : {} : {num_points}", vertices.len());
+    progress("allocated_triangles", num_triangs);
+    progress("vertex_capacity", vertices.len());
+    progress("allocated_points", num_points);
 
     // Extract Vertices for result
     let flag: Vec<_> = vertices[..num_points]
@@ -470,7 +474,7 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
         unsafe { *make_mut!(&vertices[is[i]].id, i32).unwrap() = i as i32; }
         vertices[is[i]].pt
     }).collect();
-    println!("total points = {}", n0);
+    progress("total_points", n0);
 
     // Extract Triangles for result
     let mut is: Vec<usize> = vec![];
@@ -485,14 +489,11 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
         [t.vtx[0].unwrap().id, t.vtx[1].unwrap().id, t.vtx[2].unwrap().id]
     }).collect();
 
-    println!("total triangles = {}", is.len());
+    progress("total_triangles", is.len());
     t.next("finish");
     *dest = Triangles::new(rp, rt);
 }
 
 pub fn refine(tris: &Triangles<P>, dest: &mut Triangles<P>) {
-    #[cfg(feature = "AW_safe")]
-    eprintln!("Incremental delaunay refinement cannot satisfy AW_safe");
-
     refine_internal(tris, dest);
 }

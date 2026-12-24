@@ -28,6 +28,10 @@ use std::time::Duration;
 
 use parlay::Timer;
 
+#[allow(dead_code)]
+#[path = "diagnostics.rs"]
+pub(crate) mod diagnostics;
+
 
 /// Time a computation that returns a fresh result. Only the last result survives.
 #[allow(dead_code)]
@@ -63,6 +67,7 @@ pub fn time_loop_with_setup<I, R>(
         drop(result.take());
         let mut input = initf();
         result = Some(runf(&mut input));
+        diagnostics::finish(name, 0);
         endf();
     }
     t.reset();
@@ -91,6 +96,7 @@ pub fn time_loop_with_setup<I, R>(
         }
 
         result = Some(current);
+        diagnostics::finish(name, _iteration + 1);
         t.report(elapsed, "");
         endf();
     }

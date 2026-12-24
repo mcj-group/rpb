@@ -71,6 +71,10 @@ pub fn run(alg: Algs, rounds: usize, buckets: usize, arr: &[u32]) -> (Vec<u32>, 
         Algs::SEQUENTIAL => {sequential::hist}
     };
 
+    #[cfg(feature = "AW_safe")]
+    if alg == Algs::PARALLEL {
+        eprintln!("Warning: AW_safe does not cover counting-sort scatter writes.");
+    }
     time_loop("hist", rounds, Duration::from_secs(1), || {
         let mut result = Vec::new();
         f(arr, buckets, &mut result);

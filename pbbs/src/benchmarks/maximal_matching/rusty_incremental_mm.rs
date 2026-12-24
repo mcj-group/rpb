@@ -39,6 +39,7 @@ use spec_for::{SpecFor, Reservation};
 
 
 pub fn maximal_matching(ea: &EdgeArray) -> Vec<DefInt> {
+    let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
     let n = std::cmp::max(ea.num_rows, ea.num_cols);
     let m = ea.non_zeros;
     let rs: Vec<Reservation> = (0..n)
@@ -103,6 +104,7 @@ pub fn maximal_matching(ea: &EdgeArray) -> Vec<DefInt> {
         return false;
     };
 
+    t.next("init");
     (0..m).spec_for(
         reserve,
         commit,
@@ -111,6 +113,7 @@ pub fn maximal_matching(ea: &EdgeArray) -> Vec<DefInt> {
         Some(2048)
     ).unwrap();
 
+    t.next("speculative_for");
     let mut matching_idx = vec![];
     parlay::primitives::pack(
         &rs
@@ -124,5 +127,7 @@ pub fn maximal_matching(ea: &EdgeArray) -> Vec<DefInt> {
         &mut matching_idx
     );
 
+    t.next("pack");
+    crate::time_loop::diagnostics::progress("matches", matching_idx.len());
     matching_idx
 }

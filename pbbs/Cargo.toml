@@ -13,6 +13,8 @@ parlay  = { path = "../parlay/" }
 enhanced_rayon  = { path = "../enhanced_rayon/" }
 
 [features]
+phase-stats = []
+progress = []
 default = ["mem_safe", "rng_ind_safe", "sng_ind_safe", "AW_safe"]
 sched-stats = ["rayon/sched-stats"]
 

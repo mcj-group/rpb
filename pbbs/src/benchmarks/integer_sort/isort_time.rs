@@ -53,6 +53,8 @@ pub fn run(
         Algs::PARRADIX => isort::parallel_radix_sort::int_sort,
     };
 
+    #[cfg(feature = "AW_safe")]
+    eprintln!("Warning: AW_safe does not cover counting-sort scatter writes.");
     time_loop("isort", rounds, Duration::from_secs(1), || {
         let mut result = Vec::new();
         f(g, bits, &mut result);
