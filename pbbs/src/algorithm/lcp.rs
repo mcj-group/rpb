@@ -184,11 +184,12 @@ pub fn atomic_lcp(s: &[DefChar], sa: &[DefAtomInt]) -> Vec<DefAtomInt> {
 
         remain = remain.into_par_iter().filter(|&i| {
             let i = i as usize;
-            if sa[i].load(ORDER) as usize + len >= n {
+            let left = sa[i].load(ORDER) as usize;
+            if left + len >= n {
                 l[i].store(len as DefInt, ORDER);
                 return false;
             }
-            let i1 = isa[len + sa[i].load(ORDER) as usize].load(ORDER);
+            let i1 = isa[len + left].load(ORDER);
             let i2 = isa[len + sa[i+1].load(ORDER) as usize].load(ORDER);
             let li = l[rq.query(i1, i2-1) as usize].load(ORDER);
             if (li as usize) < len {
