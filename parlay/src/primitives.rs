@@ -140,6 +140,34 @@ where
 }
 
 
+/// Evaluate the predicate once while counting each block, then map survivors.
+pub fn filter_map<A, T, P, F>(input: &[A], predicate: P, map: F) -> Vec<T>
+where
+    A: Sync,
+    T: Copy + Send + Sync,
+    P: Fn(&A) -> bool + Send + Sync,
+    F: Fn(&A) -> T + Send + Sync,
+{
+    let n = input.len();
+    let mut flags = Vec::<bool>::with_capacity(n);
+    let sums = flags.spare_capacity_mut()[..n].par_chunks_mut(_BLOCK_SIZE)
+        .zip(input.par_chunks(_BLOCK_SIZE))
+        .map(|(flags, block)| {
+            let mut count = 0;
+            for (slot, item) in flags.iter_mut().zip(block) {
+                let keep = predicate(item);
+                slot.write(keep);
+                count += keep as usize;
+            }
+            count
+        }).collect();
+    // SAFETY: The paired chunks have equal lengths and each flag was written.
+    unsafe { flags.set_len(n); }
+    let mut out = Vec::new();
+    pack_from_counts(|i| map(&input[i]), &flags, |&flag| flag, sums, &mut out);
+    out
+}
+
 // non copy version of pack:
 // =========================
 unsafe fn nc_pack_serial_at<T, F>(arr_f: F, flags:&[bool], dest: &mut [T])

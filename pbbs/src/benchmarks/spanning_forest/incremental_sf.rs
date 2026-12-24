@@ -105,8 +105,5 @@ pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
         ccs
     ).expect("failed speculative for");
 
-    rs
-        .into_par_iter()
-        .filter_map(|r| if r.reserved() {Some(r.get())} else {None})
-        .collect()
+    parlay::primitives::filter_map(&rs, Reservation::reserved, Reservation::get)
 }
