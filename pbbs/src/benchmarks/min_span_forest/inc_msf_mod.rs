@@ -78,6 +78,8 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
 
     let wea_ptr = wea as *const WghEdgeArray as usize;
 
+    // Reservations compare positions in weight order. Only lookup and
+    // result flags use the original edge ID in idxs[i].
     let reserve = |i: usize| {
         let wea = unsafe { (wea_ptr as *mut WghEdgeArray).as_mut().unwrap() };
         let e = wea.get_mut(idxs[i] as usize);
@@ -89,8 +91,8 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
         e.u = luf.find(e.u as DefIntS) as DefInt;
         e.v = luf.find(e.v as DefIntS) as DefInt;
         if e.u != e.v {
-            rs[e.v as usize].reserve(idxs[i]);
-            rs[e.u as usize].reserve(idxs[i]);
+            rs[e.v as usize].reserve(i as DefInt);
+            rs[e.u as usize].reserve(i as DefInt);
             true
         } else { false }
     };
@@ -100,13 +102,13 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
         let luf = unsafe { (_uf_ptr as *mut UnionFind).as_mut().unwrap() };
         let e = wea[idxs[i] as usize];
         let (u, v) = (e.u, e.v);
-        if rs[v as usize].check(idxs[i]) {
-            rs[u as usize].check_reset(idxs[i]);
+        if rs[v as usize].check(i as DefInt) {
+            rs[u as usize].check_reset(i as DefInt);
             luf.link(v as DefIntS, u as DefIntS);
             unsafe { (_msf_flags_ptr as *mut bool)
                 .add(idxs[i] as usize).write(true); }
             true
-        } else if rs[u as usize].check(idxs[i]) {
+        } else if rs[u as usize].check(i as DefInt) {
             luf.link(u as DefIntS, v as DefIntS);
             unsafe { (_msf_flags_ptr as *mut bool)
                 .add(idxs[i] as usize).write(true);}
@@ -121,12 +123,12 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
         let luf = &uf;
         let e = wea[idxs[i] as usize];
         let (u, v) = (e.u, e.v);
-        if rs[v as usize].check(idxs[i]) {
-            rs[u as usize].check_reset(idxs[i]);
+        if rs[v as usize].check(i as DefInt) {
+            rs[u as usize].check_reset(i as DefInt);
             luf.link(v as DefIntS, u as DefIntS);
             msf_flags[idxs[i] as usize].store(true, ORDER);
             true
-        } else if rs[u as usize].check(idxs[i]) {
+        } else if rs[u as usize].check(i as DefInt) {
             luf.link(u as DefIntS, v as DefIntS);
             msf_flags[idxs[i] as usize].store(true, ORDER);
             true
