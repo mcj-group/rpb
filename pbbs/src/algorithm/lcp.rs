@@ -122,7 +122,7 @@ pub fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefInt> {
 
 
 #[allow(dead_code)]
-pub fn atomic_lcp(s: &[DefChar], sa: &[DefAtomInt]) -> Vec<DefAtomInt> {
+pub fn atomic_lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefAtomInt> {
     let mut t = Timer::new("lcp"); //t.start();
     let mut len = 111;
     let n = sa.len();
@@ -130,8 +130,8 @@ pub fn atomic_lcp(s: &[DefChar], sa: &[DefAtomInt]) -> Vec<DefAtomInt> {
 
     // compare first len characters of adjacent strings from SA.
     let l: Vec<_> = (0..n-1).into_par_iter().map(|i| {
-        let left = sa[i].load(ORDER) as usize;
-        let right = sa[i + 1].load(ORDER) as usize;
+        let left = sa[i] as usize;
+        let right = sa[i + 1] as usize;
         let mut j = 0;
         let max_j = len.min(n - left);
         while j < max_j &&
@@ -168,7 +168,7 @@ pub fn atomic_lcp(s: &[DefChar], sa: &[DefAtomInt]) -> Vec<DefAtomInt> {
         .collect();
 
     (0..n).into_par_iter().for_each(|i|
-        isa[sa[i].load(ORDER) as usize].store(i as DefInt, ORDER)
+        isa[sa[i] as usize].store(i as DefInt, ORDER)
     );
     t.next("inverse");
 
@@ -182,13 +182,13 @@ pub fn atomic_lcp(s: &[DefChar], sa: &[DefAtomInt]) -> Vec<DefAtomInt> {
         t.next("make range");
 
         remain = parlay::primitives::filter(&remain, |&i| {
-            let left = sa[i].load(ORDER) as usize;
+            let left = sa[i] as usize;
             if left + len >= n {
                 l[i].store(len as DefInt, ORDER);
                 return false;
             }
             let i1 = isa[len + left].load(ORDER);
-            let i2 = isa[len + sa[i+1].load(ORDER) as usize].load(ORDER);
+            let i2 = isa[len + sa[i+1] as usize].load(ORDER);
             let li = l[rq.query(i1, i2-1) as usize].load(ORDER);
             if (li as usize) < len {
                 l[i].store(len as DefInt + li, ORDER);

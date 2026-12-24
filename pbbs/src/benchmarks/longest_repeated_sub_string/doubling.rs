@@ -31,7 +31,7 @@ use crate::DefChar;
 #[cfg(not(any(feature = "AW_safe", feature = "sng_ind_atomic")))]
 use crate::{lcp::lcp, suffix_array::suffix_array};
 #[cfg(any(feature = "AW_safe", feature = "sng_ind_atomic"))]
-use crate::{ORDER, DefAtomInt, lcp::atomic_lcp, suffix_array::atomic_suffix_array};
+use crate::{ORDER, DefAtomInt, lcp::atomic_lcp, suffix_array::suffix_array};
 
 type Result = (usize, usize, usize);
 
@@ -58,7 +58,7 @@ pub fn lrs(s: &[DefChar]) -> Result {
 pub fn lrs(s: &[DefChar]) -> Result {
     let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
 
-    let sa = atomic_suffix_array(s);
+    let sa = suffix_array(s);
     t.next("suffix_array");
 
     let lcps = atomic_lcp(s, &sa);
@@ -73,7 +73,7 @@ pub fn lrs(s: &[DefChar]) -> Result {
 
     (
         lcps[idx].load(ORDER) as usize,
-        sa[idx].load(crate::ORDER) as usize,
-        sa[idx+1].load(crate::ORDER) as usize
+        sa[idx] as usize,
+        sa[idx+1] as usize
     )
 }

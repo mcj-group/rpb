@@ -27,13 +27,6 @@ use crate::suffix_array;
 
 use crate::DefChar;
 
-
-#[cfg(not(feature = "AW_safe"))]
 pub fn suffix_array(s: &[DefChar]) -> Vec<crate::DefInt> {
     suffix_array::suffix_array(s)
-}
-
-#[cfg(feature = "AW_safe")]
-pub fn suffix_array(s: &[DefChar]) -> Vec<crate::DefAtomInt> {
-    suffix_array::atomic_suffix_array(s)
 }

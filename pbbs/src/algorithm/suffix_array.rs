@@ -32,7 +32,7 @@ use std::slice::from_raw_parts_mut;
 use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
 
-use crate::{DefInt, DefChar, DefAtomInt, ORDER};
+use crate::{DefInt, DefChar, ORDER};
 use parlay::internal::sample_sort_inplace;
 use parlay::internal::sequence_ops::scan_inplace;
 use parlay::Timer;
@@ -102,8 +102,8 @@ fn initial_segments(names: &[DefInt]) -> Vec<Seg> {
     }).collect()
 }
 
-#[allow(dead_code)]
-fn split_segment_top(
+/// SAFETY: The low 32 bits of the keys must permute all rank slots.
+unsafe fn split_segment_top(
     ranks: &mut [MaybeUninit<DefInt>],
     cs: &[u128]
 ) -> (Vec<Seg>, Vec<(DefInt, DefInt)>)
@@ -121,14 +121,13 @@ fn split_segment_top(
     // scan start i across each segment
     scan_inplace(&mut names, true, |a, b| a.max(b));
 
-    // write new rank into original location
-    let c: Vec<_> = ranks
-        .par_ind_iter_mut_by(|i| (cs[i] & mask) as usize, n)
-        .zip(names.par_iter())
-        .zip(cs.par_iter())
-        .map(|((slot, &name), &key)| {
-            slot.write(name + 1);
-            (0, (key & mask) as DefInt)
+    let dst = ranks.as_mut_ptr() as usize;
+    let c: Vec<_> = names.par_iter().zip(cs.par_iter())
+        .map(|(&name, &key)| {
+            let pos = (key & mask) as DefInt;
+            // SAFETY: The permutation gives each suffix a distinct slot.
+            unsafe { (dst as *mut DefInt).add(pos as usize).write(name + 1); }
+            (0, pos)
         }).collect();
 
     (initial_segments(&names), c)
@@ -197,9 +196,11 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
 
     // identify segments of equal values
     let mut ranks = Vec::<DefInt>::with_capacity(n);
-    let (mut seg_outs, mut c) = split_segment_top(&mut ranks.spare_capacity_mut()[..n], &cl);
-    // SAFETY: pack_prefixes stores each position in 0..n once in the low
-    // 32 bits. Sorting permutes them, so the scatter wrote every slot once.
+    // SAFETY: Packing embeds each suffix position once, and sorting preserves them.
+    let (mut seg_outs, mut c) = unsafe {
+        split_segment_top(&mut ranks.spare_capacity_mut()[..n], &cl)
+    };
+    // SAFETY: The joined scatter initialized all n slots.
     unsafe { ranks.set_len(n); }
     drop(cl);
     t.next("split top");
@@ -322,235 +323,6 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
         .par_iter_mut()
         .zip(c.par_iter())
         .for_each(|(q, ci)| *q = ci.1);
-
-    t.next("rank update");
-    ranks
-}
-
-
-#[allow(dead_code)]
-fn atomic_split_segment(
-    seg_out: &mut [Seg],
-    start: DefInt,
-    ranks: &[DefAtomInt],
-    cs: &[(DefInt, DefInt)]
-) {
-    let l = seg_out.len();
-    if l < 5000 { // sequential version
-        let mut name = 0;
-        ranks[cs[0].1 as usize].store(name + start + 1, ORDER);
-        for i in 1..l {
-            if cs[i-1].0 != cs[i].0 { name = i as DefInt; }
-            ranks[cs[i].1 as usize].store(name + start + 1, ORDER);
-        }
-        name = 0;
-        for i in 1..l {
-            if cs[i-1].0 != cs[i].0 {
-                seg_out[i-1] = Seg { s: name+start, l: i as DefInt-name };
-                name = i as DefInt;
-            } else { seg_out[i-1] = Seg { s: 0, l: 0 } }
-        }
-        seg_out[l-1] = Seg { s: name+start, l: l as DefInt-name };
-    } else {
-        let mut names = (0..1)
-            .into_par_iter()
-            .chain(
-                (1..l)
-                    .into_par_iter()
-                    .map(|i| if cs[i-1].0 != cs[i].0 { i as DefInt } else { 0 })
-            ).collect::<Vec<_>>();
-
-        scan_inplace( &mut names, true, |a, b| a.max(b) );
-
-        (0..l)
-            .into_par_iter()
-            .for_each(|i| {
-                ranks[cs[i].1 as usize].store(names[i] + start + 1, ORDER);
-            });
-
-        seg_out[..l-1]
-            .par_iter_mut()
-            .zip((1..l).into_par_iter())
-            .for_each(|(s, i)| {
-                if names[i] == i as DefInt {
-                    *s = Seg { s: names[i-1] + start, l: i as DefInt - names[i-1] };
-                } else { *s = Seg { s: 0, l: 0 }; }
-            });
-        seg_out[l-1] = Seg { s: names[l-1] + start, l: l as DefInt - names[l-1] };
-    }
-}
-
-#[allow(dead_code)]
-// SAFETY: The low 32 bits of cs must be a permutation of 0..ranks.len().
-unsafe fn atomic_split_segment_top(
-    ranks: &mut [MaybeUninit<DefAtomInt>],
-    cs: &[u128]
-) -> (Vec<Seg>, Vec<(DefInt, DefInt)>)
-{
-    let n = cs.len();
-    let mask: u128 = (1 << 32) - 1;
-
-    // mark start of each segment with equal keys
-    let mut names: Vec<_> = (0..1).into_par_iter().chain((1..n)
-        .into_par_iter()
-        .map(|i|
-            if cs[i] >> 32 != cs[i-1] >> 32 { i as DefInt } else { 0 }
-        )).collect();
-
-    // scan start i across each segment
-    scan_inplace(&mut names, true, |a, b| a.max(b));
-
-    let dst = ranks.as_mut_ptr() as usize;
-    let c: Vec<_> = names.par_iter().zip(cs.par_iter())
-        .map(|(&name, &key)| {
-            let pos = (key & mask) as DefInt;
-            // SAFETY: Each suffix position owns one distinct slot.
-            unsafe { (dst as *mut DefAtomInt).add(pos as usize).write(DefAtomInt::new(name + 1)); }
-            (0, pos)
-        }).collect();
-
-    (initial_segments(&names), c)
-}
-
-#[allow(dead_code)]
-pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
-    let mut t = Timer::new("sa"); //t.start();
-    let n = ss.len();
-
-    if n == 0 { return Vec::new(); }
-    assert!(n <= DefInt::MAX as usize);
-    let (mut cl, nchars) = pack_prefixes(ss);
-    t.next("copy into 128bit int");
-
-    // sort based on packed words
-    sample_sort_inplace(&mut cl, |a, b| a < b, false);
-    t.next("sort");
-
-    // identify segments of equal values
-    let mut ranks = Vec::<DefAtomInt>::with_capacity(n);
-    // SAFETY: pack_prefixes embeds every position exactly once. Sorting
-    // permutes those positions, so the joined scatter initializes all slots.
-    let (mut seg_outs, mut c) = unsafe {
-        let result = atomic_split_segment_top(&mut ranks.spare_capacity_mut()[..n], &cl);
-        ranks.set_len(n);
-        result
-    };
-    drop(cl);
-    t.next("split top");
-
-    let mut round = 0;
-    let mut n_keys = n;
-    let mut offset = nchars;
-
-    loop {
-        if round > 40 { panic!("SA: too many rounds!"); }
-        else { round += 1; }
-
-        let is_seg = |s: &Seg| s.l > 1;
-        // only keep segments that are longer than 1 (otherwise already sorted)
-        let segs = parlay::primitives::filter(&seg_outs[..n_keys], is_seg);
-        let n_segs = segs.len();
-        if n_segs == 0 { break; }
-        t.next("filter and scan");
-
-        let mut offsets: Vec<DefInt>;
-
-        #[cfg(feature = "rng_ind_safe")]
-        {
-            offsets = c
-                .par_ind_chunks_mut_by(|i| segs[i].s as usize, n_segs)
-                .enumerate()
-                .map(|(i, ci)| {
-                    let l = segs[i].l;
-                    let ci = &mut ci[..l as usize];
-                    ci
-                        .par_iter_mut()
-                        .with_gran(100)
-                        .for_each(|c| {
-                            let o = (c.1 + offset) as usize;
-                            c.0 = if o >= n { 0 } else { ranks[o].load(ORDER) };
-                        });
-
-                    sample_sort_inplace(ci, |a, b| a.0 < b.0, false);
-                    l
-                }).collect();
-        }
-        #[cfg(not(feature = "rng_ind_safe"))]
-        {
-            offsets = (0..n_segs)
-                .into_par_iter()
-                .map(|i| {
-                    let start = segs[i].s as usize;
-                    let l = segs[i].l as usize;
-                    let ci = unsafe { from_raw_parts_mut(
-                        (c.as_ptr() as *mut (DefInt, DefInt)).add(start),
-                        l
-                    )};
-
-                    // grab rank from offset locations ahead
-                    ci
-                        .par_iter_mut()
-                        .with_gran(100)
-                        .for_each(|cj| {
-                            let o = (cj.1 + offset) as usize;
-                            cj.0 = if o >= n { 0 } else { ranks[o].load(ORDER) };
-                        });
-
-                    sample_sort_inplace(ci, |a, b| a.0 < b.0, false);
-                    l as DefInt
-                }).collect();
-        }
-        t.next("sort");
-
-        // starting offset for each segment
-        n_keys = scan_inplace(&mut offsets, false, |a, b| a+b) as usize;
-
-        // Split each segment into subsegments if neighbors differ.
-        #[cfg(feature = "rng_ind_safe")]
-        {
-            seg_outs
-                .par_ind_chunks_mut(&offsets)
-                .zip(segs.par_iter())
-                .with_gran(100)
-                .for_each(|(seg_out, seg)| {
-                    let start = seg.s as usize;
-                    let l = seg.l as usize;
-                    atomic_split_segment(
-                        &mut seg_out[..l],
-                        start as DefInt,
-                        &ranks,
-                        &c[start..start+l]
-                    );
-                });
-        }
-        #[cfg(not(feature = "rng_ind_safe"))]
-        {
-            let f = |i: usize| {
-                let start = segs[i].s as usize;
-                let l = segs[i].l as usize;
-                let o = offsets[i] as usize;
-                unsafe {
-                    atomic_split_segment(
-                        from_raw_parts_mut(
-                            (seg_outs.as_ptr() as *mut Seg).add(o),
-                            l
-                        ),
-                        start as DefInt,
-                        &ranks,
-                        &c[start..start+l]);
-                    }
-            };
-            (0..n_segs).into_par_iter().with_gran(100).for_each(f);
-        }
-        t.next("split");
-
-        offset *= 2;
-    }
-
-    ranks
-        .par_iter()
-        .zip(c.par_iter())
-        .for_each(|(q, ci)| q.store(ci.1, ORDER));
 
     t.next("rank update");
     ranks
