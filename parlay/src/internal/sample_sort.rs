@@ -187,25 +187,28 @@ where
             .map(|i| sample_set[i * OVER_SAMPLE])
             .collect();
 
-        let mut tmp: Vec<T> = (0..n)
-            .into_par_iter()
-            .map(|i| inp[i])
-            .collect();
-        let mut counts: Vec<C> = (0..m+1)
-            .into_par_iter()
-            .map(|_| C::zero())
-            .collect();
-
-        // sort each block and merge with samples to get counts for each bucket
-        (
-            (&mut tmp).par_chunks_mut(block_size),
-            (&mut counts).par_chunks_mut(num_buckets)
-        )
-            .into_par_iter()
-            .for_each(|(tmp, cnt)| {
-                seq_sort_inplace(tmp, less, stable);
-                get_bucket_counts(tmp, &pivots, cnt, less);
+        // As in Parlay, copy each block just before sorting and counting it.
+        let mut tmp = Vec::<T>::with_capacity(n);
+        let mut counts = Vec::<C>::with_capacity(m + 1);
+        assert_eq!(n.div_ceil(block_size), num_blocks);
+        tmp.spare_capacity_mut()[..n]
+            .par_chunks_mut(block_size)
+            .zip(inp.par_chunks(block_size))
+            .zip(counts.spare_capacity_mut()[..m].par_chunks_mut(num_buckets))
+            .for_each(|((dest, src), row)| {
+                let block = dest.write_copy_of_slice(src);
+                seq_sort_inplace(block, less, stable);
+                row.fill(MaybeUninit::new(C::zero()));
+                // SAFETY: Every counter in this row starts at zero.
+                get_bucket_counts(block, &pivots, unsafe { row.assume_init_mut() }, less);
             });
+        // SAFETY: The three iterators have one chunk per block. Each task
+        // initialized its entire input copy and the corresponding count row.
+        unsafe {
+            tmp.set_len(n);
+            counts.set_len(m);
+        }
+        counts.push(C::zero());
 
         // move data from blocks to buckets
         let mut bucket_offsets = Vec::<usize>::new();
