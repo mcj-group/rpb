@@ -50,15 +50,17 @@ where
     }
 }
 
-/// sorts 5 elements taken at even stride and puts them at the front
+/// Sorts five sampled elements and puts them at the front.
 fn sort5<T, F>(inp: &mut [T], less: F)
 where
     T: Copy,
     F: Fn(T, T) -> bool,
 {
     let size = 5;
-    let m = inp.len() / (size + 1);
-    for l in 0..size { inp.swap(l, m * (l+1)); }
+    for i in 0..size {
+        let j = i + crate::utilities::hash64(i as u64) as usize % (inp.len() - i);
+        inp.swap(i, j);
+    }
     insertion_sort(&mut inp[..size], less);
 }
 
