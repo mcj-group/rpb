@@ -28,6 +28,7 @@ use std::mem::size_of;
 use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
 
+use num_traits::PrimInt;
 use crate::utilities::{log2_up, hash64};
 use crate::internal::{quick_sort, bucket_sort};
 use crate::internal::transpose::transpose_buckets;
@@ -38,10 +39,10 @@ const OVER_SAMPLE: usize = 8;
 
 
 // The caller must provide zero-initialized counts.
-fn get_bucket_counts<T, F>(
+fn get_bucket_counts<T, F, C: PrimInt>(
     arr: &[T],
     pivots: &[T],
-    counts: &mut[usize],
+    counts: &mut [C],
     less: F
 ) where
     T: Copy,
@@ -53,7 +54,7 @@ fn get_bucket_counts<T, F>(
     loop {
         while less(arr[ai], pivots[pi]) {
             debug_assert_ne!(ci, c_end);
-            counts[ci] += 1;
+            counts[ci] = counts[ci] + C::one();
             ai += 1; if ai == a_end { return; }
         }
         pi += 1; ci += 1;
@@ -61,7 +62,7 @@ fn get_bucket_counts<T, F>(
         if !less(pivots[pi-1], pivots[pi]) {
             while !less(pivots[pi], arr[ai]) {
                 debug_assert_ne!(ci, c_end);
-                counts[ci] += 1;
+                counts[ci] = counts[ci] + C::one();
                 ai += 1; if ai == a_end { return; }
             }
             pi += 1; ci += 1;
@@ -69,7 +70,7 @@ fn get_bucket_counts<T, F>(
         }
     }
     debug_assert_ne!(ci, c_end);
-    counts[ci] = a_end - ai;
+    counts[ci] = C::from(a_end - ai).unwrap();
 }
 
 fn seq_sort_inplace<T, F>(inp: &mut [T], less: F, stable: bool)
@@ -84,24 +85,48 @@ where
     else { bucket_sort(inp, less, stable); }
 }
 
-fn seq_sort_<T, F>(inp: &[T], out: &mut [T], less: F, stable: bool)
-where
-    T: Copy + Send + Sync,
-    F: Fn(T, T) -> bool + Copy + Send + Sync,
-{
-    out.copy_from_slice(inp);
-    seq_sort_inplace(out, less, stable);
-}
-
 pub fn sample_sort<T, F>(inp: &[T], out: &mut [T], less: F, stable: bool)
 where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
-    let n = inp.len();
-    if n < QUICKSORT_THRESHOLD {
-        seq_sort_(inp, out, less, stable);
+    assert_eq!(inp.len(), out.len());
+    sample_sort_dispatch(Some(inp), out, less, stable);
+}
+
+pub fn sample_sort_inplace<T, F>(arr: &mut [T], less: F, stable: bool)
+where
+    T: Copy + Send + Sync,
+    F: Fn(T, T) -> bool + Copy + Send + Sync,
+{
+    sample_sort_dispatch(None, arr, less, stable);
+}
+
+fn sample_sort_dispatch<T, F>(inp: Option<&[T]>, out: &mut [T], less: F, stable: bool)
+where
+    T: Copy + Send + Sync,
+    F: Fn(T, T) -> bool + Copy + Send + Sync,
+{
+    if out.len() < u32::MAX as usize {
+        sample_sort_::<u32, _, _>(inp, out, less, stable);
     } else {
+        sample_sort_::<usize, _, _>(inp, out, less, stable);
+    }
+}
+
+fn sample_sort_<C, T, F>(inp: Option<&[T]>, out: &mut [T], less: F, stable: bool)
+where
+    C: PrimInt + Default + Send + Sync,
+    T: Copy + Send + Sync,
+    F: Fn(T, T) -> bool + Copy + Send + Sync,
+{
+    let n = out.len();
+    if n < QUICKSORT_THRESHOLD {
+        if let Some(src) = inp { out.copy_from_slice(src); }
+        seq_sort_inplace(out, less, stable);
+    } else {
+        // In-place sorting reads out only until the input copy is complete.
+        let inp = inp.unwrap_or(&*out);
         let (bucket_quotient, block_quotient) =
             if size_of::<T>() > 8 { (3, 3) } else { (4, 4) };
         let sqrt = f64::sqrt(n as f64) as usize;
@@ -109,7 +134,7 @@ where
         let block_size = ((n-1) / num_blocks) + 1;
         let num_buckets = (sqrt / bucket_quotient) + 1;
         let sample_set_size = num_buckets * OVER_SAMPLE;
-        let m = num_blocks * num_buckets;
+        let m = num_blocks.checked_mul(num_buckets).unwrap();
 
         // generate and sort random samples
         let mut sample_set: Vec<_> = (0..sample_set_size as u64)
@@ -125,9 +150,9 @@ where
             .into_par_iter()
             .map(|i| inp[i])
             .collect();
-        let mut counts: Vec<usize> = (0..m+1)
+        let mut counts: Vec<C> = (0..m+1)
             .into_par_iter()
-            .map(|_| 0usize)
+            .map(|_| C::zero())
             .collect();
 
         // sort each block and merge with samples to get counts for each bucket
@@ -143,16 +168,14 @@ where
 
         // move data from blocks to buckets
         let mut bucket_offsets = Vec::<usize>::new();
-        transpose_buckets(
-            &tmp,
-            out,
-            &mut counts,
-            &mut bucket_offsets,
-            n,
-            block_size,
-            num_blocks,
-            num_buckets
-        );
+        // SAFETY: Each row counts precisely its block. The dispatch above
+        // selects a count type wide enough for their sum, including n.
+        unsafe {
+            transpose_buckets(
+                &tmp, out, &mut counts, &mut bucket_offsets,
+                n, block_size, num_blocks, num_buckets,
+            );
+        }
 
         // sort within each bucket
         out
@@ -164,13 +187,4 @@ where
                 }
             });
     }
-}
-
-pub fn sample_sort_inplace<T, F>(arr: &mut [T], less: F, stable: bool)
-where
-    T: Copy + Send + Sync,
-    F: Fn(T, T) -> bool + Copy + Send + Sync,
-{
-    let a_shadow = unsafe { (arr as *const [T]).as_ref().unwrap() };
-    sample_sort(a_shadow, arr, less, stable);
 }

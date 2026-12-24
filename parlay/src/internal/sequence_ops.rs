@@ -1,4 +1,3 @@
-use std::slice::from_raw_parts;
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -99,7 +98,7 @@ pub fn scan_serial<T, F>(
             .iter()
             .zip(out.iter_mut())
             .for_each(|(x, y)| {
-                let t = *x; // to work when inp == out
+                let t = *x;
                 *y = r;
                 r = op(r, t);
             });
@@ -118,8 +117,26 @@ pub fn scan_serial_inplace<T, F>(
     T: Copy + Clone,
     F: Fn(T, T) -> T,
 {
-    let inp_shadow = unsafe { from_raw_parts(inp.as_ptr(), inp.len()) };
-    scan_serial(inp_shadow, inp, offset, inclusive, op)
+    let mut sum = offset;
+    for x in inp {
+        let prev = sum;
+        sum = op(prev, *x);
+        *x = if inclusive { sum } else { prev };
+    }
+    sum
+}
+
+// Compute the starting offset of each block before writing any output.
+fn scan_block_offsets<T, F>(inp: &[T], op: &F) -> (Vec<T>, T)
+where
+    T: Default + Copy + Send + Sync,
+    F: Fn(T, T) -> T + Clone + Send + Sync,
+{
+    let mut sums: Vec<T> = inp.par_chunks(_BLOCK_SIZE)
+        .map(|chunk| reduce_serial(chunk, op.clone()))
+        .collect();
+    let total = scan_serial_inplace(&mut sums, T::default(), false, op.clone());
+    (sums, total)
 }
 
 /// scan operation on `arr` using a binary associative operator `op` in parallel
@@ -136,15 +153,7 @@ where
         return scan_serial(inp, out, T::default(), inclusive, op);
     }
 
-    // break into blocks and calculate prefix sum of each block
-    let mut sums: Vec<T> = inp
-        .par_chunks(_BLOCK_SIZE).map(|chunk| {
-            reduce_serial(chunk, op.clone())
-        }).collect();
-
-    // perform a scan on block sums to get the each block's offset
-    let blk_offset =
-        scan_serial_inplace(&mut sums, T::default(), false, op.clone());
+    let (sums, blk_offset) = scan_block_offsets(inp, &op);
 
     // scan each block in parallel with its offset
     (inp.par_chunks(_BLOCK_SIZE), out.par_chunks_mut(_BLOCK_SIZE), sums)
@@ -163,8 +172,17 @@ where
     T: Default + Send + Sync + Clone + Copy,
     F: Fn(T, T) -> T + Clone + Send + Sync,
 {
-    let inp_shadow = unsafe { from_raw_parts(inp.as_ptr(), inp.len()) };
-    scan_(inp_shadow, inp, inclusive, op)
+    if num_blocks(inp.len(), _BLOCK_SIZE) <= 2 {
+        return scan_serial_inplace(inp, T::default(), inclusive, op);
+    }
+
+    let (sums, total) = scan_block_offsets(inp, &op);
+    inp.par_chunks_mut(_BLOCK_SIZE)
+        .zip(sums.par_iter())
+        .for_each(|(chunk, &offset)| {
+            scan_serial_inplace(chunk, offset, inclusive, op.clone());
+        });
+    total
 }
 
 /// Counts the number of elements in `arr` that are true in serial
