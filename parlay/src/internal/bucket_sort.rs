@@ -27,17 +27,20 @@ use rayon::prelude::*;
 
 
 use enhanced_rayon::prelude::*;
-use crate::maybe_uninit_vec;
-use crate::internal::{quick_sort, merge_sort_};
+use std::mem::MaybeUninit;
+use crate::internal::merge_sort::{as_uninit_slice_mut, merge_sort_};
+use crate::internal::quick_sort;
 use crate::utilities::hash64;
 
 
 fn radix_step<T: Copy>(
     inp: &[T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     keys: &[u8],
     counts: &mut [usize]
 ) {
+    assert_eq!(keys.len(), inp.len());
+    assert_eq!(out.len(), inp.len());
     keys.iter().for_each(|&k| counts[k as usize] += 1);
     let mut s = 0;
     counts.iter_mut().for_each(|c| { s += *c; *c = s; });
@@ -48,7 +51,7 @@ fn radix_step<T: Copy>(
         .for_each(|(&k, &v)| {
             let c = &mut counts[k as usize];
             *c -= 1;
-            out[*c] = v;
+            out[*c].write(v);
         });
 }
 
@@ -123,7 +126,7 @@ fn get_buckets<T, F>(
 
 fn base_sort<T, F>(
     inp: &mut [T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     less: F,
     stable: bool,
     inplace: bool
@@ -135,13 +138,13 @@ fn base_sort<T, F>(
         merge_sort_(inp, out, less, inplace);
     } else {
         quick_sort(inp, less);
-        if !inplace { out.copy_from_slice(inp); }
+        if !inplace { out.write_copy_of_slice(inp); }
     }
 }
 
-pub fn bucket_sort_r<T, F>(
+fn bucket_sort_r<T, F>(
     inp: &mut [T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     less: F,
     stable: bool,
     inplace: bool
@@ -157,6 +160,10 @@ pub fn bucket_sort_r<T, F>(
     } else if let Some(buckets) = get_buckets(inp, less, BITS) {
         let mut counts = [0usize; NUM_BUCKETS];
         radix_step(inp, out, &buckets, &mut counts);
+        // SAFETY: The scatter filled each bucket's disjoint range exactly once.
+        let out = unsafe { out.assume_init_mut() };
+        // SAFETY: Recursive calls only overwrite slots with valid copies of T.
+        let inp = unsafe { as_uninit_slice_mut(inp) };
         out.par_ind_chunks_mut(&counts)
             .zip(inp.par_ind_chunks_mut(&counts))
             .for_each(|(o, i)| {
@@ -174,6 +181,6 @@ where
 {
     if inp.len() < 2 { return; }
     let n = inp.len();
-    let mut tmp = maybe_uninit_vec![inp[0]; n];
+    let mut tmp = Box::<[T]>::new_uninit_slice(n);
     bucket_sort_r(inp, &mut tmp, less, stable, true);
 }

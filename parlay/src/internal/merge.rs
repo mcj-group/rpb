@@ -26,42 +26,43 @@ use rayon::prelude::*;
 // ============================================================================
 
 
+use std::mem::MaybeUninit;
 use crate::internal::binary_search::binary_search;
 
 const MERGE_BASE: usize = 2000;
 
 
-pub(crate) fn seq_merge<T, F>(in1: &[T], in2: &[T], out: &mut [T], less: F)
+pub(crate) fn seq_merge<T, F>(in1: &[T], in2: &[T], out: &mut [MaybeUninit<T>], less: F)
 where
     T: Copy,
     F: Fn(T, T) -> bool,
 {
     let (n1, n2) = (in1.len(), in2.len());
-    debug_assert!(n1 + n2 <= out.len());
+    debug_assert_eq!(n1 + n2, out.len());
     let (mut i, mut j) = (0, 0);
 
     loop {
         if i == n1 { // if inp1 has no more elements
-            for j in j..n2 { out[i+j] = in2[j]; }
+            out[i+j..].write_copy_of_slice(&in2[j..]);
             break;
         }
         if j == n2 { // if inp2 has no more elements
-            for i in i..n1 { out[i+j] = in1[i]; }
+            out[i+j..].write_copy_of_slice(&in1[i..]);
             break;
         }
 
         let oi = &mut out[i+j];
         if less(in2[j], in1[i]) {
-            *oi = in2[j];
+            oi.write(in2[j]);
             j += 1;
         } else {
-            *oi = in1[i];
+            oi.write(in1[i]);
             i+=1;
         }
     }
 }
 
-pub(crate) fn merge_into<T, F>(in1: &[T], in2: &[T], out: &mut [T], less: F)
+pub(crate) fn merge_into<T, F>(in1: &[T], in2: &[T], out: &mut [MaybeUninit<T>], less: F)
 where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Clone + Send,
@@ -73,10 +74,10 @@ where
     if no < MERGE_BASE {
         seq_merge(in1, in2, out, less);
     }
-    else if n1 == 0 {
-        out.par_iter_mut().zip(in2.par_iter()).for_each(|(o, i)| *o = *i); }
-    else if n2 == 0 {
-        out.par_iter_mut().zip(in1.par_iter()).for_each(|(o, i)| *o = *i); }
+    else if n1 == 0 || n2 == 0 {
+        let src = if n1 == 0 { in2 } else { in1 };
+        out.par_iter_mut().zip(src.par_iter()).for_each(|(o, i)| { o.write(*i); });
+    }
     else {
         let mut m1 = n1 / 2;
         let m2 = binary_search(in2, in1[m1], less.clone());
