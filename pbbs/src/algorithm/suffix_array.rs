@@ -1,3 +1,5 @@
+use std::mem::MaybeUninit;
+#[cfg(not(feature = "rng_ind_safe"))]
 use std::slice::from_raw_parts_mut;
 // ============================================================================
 // This code is part of RPB.
@@ -42,16 +44,16 @@ struct Seg { s: DefInt, l: DefInt }
 fn split_segment(
     seg_out: &mut [Seg],
     start: DefInt,
-    ranks: &mut [DefInt],
+    write_rank: &(impl Fn(DefInt, DefInt) + Sync),
     cs: &[(DefInt, DefInt)]
 ) {
     let l = seg_out.len();
     if l < 5000 { // sequential version
         let mut name = 0;
-        ranks[cs[0].1 as usize] = name + start + 1;
+        write_rank(cs[0].1, name + start + 1);
         for i in 1..l {
             if cs[i-1].0 != cs[i].0 { name = i as DefInt; }
-            ranks[cs[i].1 as usize] = name + start + 1;
+            write_rank(cs[i].1, name + start + 1);
         }
         name = 0;
         for i in 1..l {
@@ -72,10 +74,8 @@ fn split_segment(
 
         scan_inplace( &mut names, true, |a, b| a.max(b) );
 
-        ranks
-            .par_ind_iter_mut_by(|i| cs[i].1 as usize, l)
-            .enumerate()
-            .for_each(|(i, rank)| *rank = names[i] + start + 1);
+        (0..l).into_par_iter()
+            .for_each(|i| write_rank(cs[i].1, names[i] + start + 1));
 
         seg_out[..l-1]
             .par_iter_mut()
@@ -102,7 +102,7 @@ fn initial_segments(names: &[DefInt]) -> Vec<Seg> {
 
 #[allow(dead_code)]
 fn split_segment_top(
-    ranks: &mut [DefInt],
+    ranks: &mut [MaybeUninit<DefInt>],
     cs: &[u128]
 ) -> (Vec<Seg>, Vec<(DefInt, DefInt)>)
 {
@@ -124,9 +124,9 @@ fn split_segment_top(
         .par_ind_iter_mut_by(|i| (cs[i] & mask) as usize, n)
         .zip(names.par_iter())
         .zip(cs.par_iter())
-        .map(|((r, n), c)| {
-            *r = *n + 1;
-            (0, (*c & mask) as DefInt)
+        .map(|((slot, &name), &key)| {
+            slot.write(name + 1);
+            (0, (key & mask) as DefInt)
         }).collect();
 
     (initial_segments(&names), c)
@@ -169,11 +169,13 @@ fn pack_prefixes(ss: &[DefChar], flags: &mut [DefInt]) -> (Vec<u128>, DefInt) {
 }
 
 #[allow(dead_code)]
-pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
+pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
     let mut t = Timer::new("sa"); //t.start();
     let n = ss.len();
 
-    if n == 0 { return; }
+    if n == 0 { return Vec::new(); }
+    // Both the suffix positions and the one-based ranks must fit in DefInt.
+    assert!(n <= DefInt::MAX as usize);
     let mut flags = vec![DefInt::default(); 256];
     #[cfg(feature = "AW_safe")]
     {
@@ -209,7 +211,11 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
     t.next("sort");
 
     // identify segments of equal values
-    let (mut seg_outs, mut c) = split_segment_top(ranks, &cl);
+    let mut ranks = Vec::<DefInt>::with_capacity(n);
+    let (mut seg_outs, mut c) = split_segment_top(&mut ranks.spare_capacity_mut()[..n], &cl);
+    // SAFETY: pack_prefixes stores each position in 0..n once in the low
+    // 32 bits. Sorting permutes them, so the scatter wrote every slot once.
+    unsafe { ranks.set_len(n); }
     drop(cl);
     t.next("split top");
 
@@ -285,6 +291,14 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
         n_keys = scan_inplace(&mut offsets, false, |a, b| a+b) as usize;
 
         // Split each segment into subsegments if neighbors differ.
+        let rank_ptr = ranks.as_mut_ptr() as usize;
+        let write_rank = |pos: DefInt, rank: DefInt| {
+            // SAFETY: c is still a permutation of suffix positions. Each
+            // disjoint segment writes its positions once, after all reads
+            // have finished and before the next round starts.
+            debug_assert!((pos as usize) < n);
+            unsafe { (rank_ptr as *mut DefInt).add(pos as usize).write(rank); }
+        };
         #[cfg(feature = "rng_ind_safe")]
         {
             seg_outs
@@ -296,9 +310,7 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
                     split_segment(
                         &mut seg_out[..l],
                         start as DefInt,
-                        unsafe {from_raw_parts_mut(
-                            ranks.as_ptr() as *mut _,
-                            ranks.len())},
+                        &write_rank,
                         &c[start..start+l]
                     );
                 });
@@ -313,7 +325,7 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
                     split_segment(
                         from_raw_parts_mut((seg_outs.as_ptr() as *mut Seg).add(o),l),
                         start as DefInt,
-                        from_raw_parts_mut(ranks.as_ptr() as *mut _, ranks.len()),
+                        &write_rank,
                         &c[start..start+l]);
                     }
             };
@@ -330,6 +342,7 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
         .for_each(|(q, ci)| *q = ci.1);
 
     t.next("rank update");
+    ranks
 }
 
 

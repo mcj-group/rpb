@@ -29,7 +29,7 @@ use rayon::prelude::*;
 use crate::DefChar;
 
 #[cfg(not(any(feature = "AW_safe", feature = "sng_ind_atomic")))]
-use crate::{DefInt, lcp::lcp, suffix_array::suffix_array};
+use crate::{lcp::lcp, suffix_array::suffix_array};
 #[cfg(any(feature = "AW_safe", feature = "sng_ind_atomic"))]
 use crate::{ORDER, DefAtomInt, lcp::atomic_lcp, suffix_array::atomic_suffix_array};
 
@@ -39,9 +39,7 @@ type Result = (usize, usize, usize);
 pub fn lrs(s: &[DefChar]) -> Result {
     let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
 
-    let mut sa: Vec<DefInt> = parlay::maybe_uninit_vec![
-        DefInt::default(); s.len()];
-    suffix_array(s, &mut sa);
+    let sa = suffix_array(s);
     t.next("suffix_array");
 
     let lcps = lcp(s, &sa);

@@ -28,9 +28,8 @@ use rayon::prelude::*;
 
 mod suffix_array;
 
-use crate::{DefChar, DefInt};
+use crate::DefChar;
 use suffix_array::suffix_array;
-use parlay::maybe_uninit_vec;
 
 
 pub fn bw_encode(s: &[DefChar]) -> Vec<DefChar> {
@@ -41,8 +40,7 @@ pub fn bw_encode(s: &[DefChar]) -> Vec<DefChar> {
         .chain(s.par_iter().cloned())
         .collect();
 
-    let mut sa: Vec<DefInt> = maybe_uninit_vec![0; n+1];
-    suffix_array(&ss, &mut sa);
+    let sa = suffix_array(&ss);
 
     (0..n+1).into_par_iter().map(|i| {
         let j = sa[i];

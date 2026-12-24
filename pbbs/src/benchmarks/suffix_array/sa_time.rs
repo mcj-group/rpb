@@ -26,6 +26,7 @@
 // ============================================================================
 
 use std::time::Duration;
+#[cfg(feature = "AW_safe")]
 use rayon::prelude::*;
 
 #[path ="mod.rs"] mod sa;
@@ -51,6 +52,9 @@ pub fn run(
         Algs::ParRange => {parallel_range::suffix_array},
     };
 
+    #[cfg(not(feature = "AW_safe"))]
+    let (r, mean) = time_loop("sa", rounds, Duration::from_secs(1), || f(inp));
+    #[cfg(feature = "AW_safe")]
     let (r, mean) = time_loop("sa", rounds, Duration::from_secs(1), || {
         let mut ranks: Vec<_> = (0..inp.len())
             .into_par_iter()

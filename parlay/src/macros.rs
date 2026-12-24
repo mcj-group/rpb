@@ -1,4 +1,3 @@
-#[macro_export]
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -24,24 +23,6 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 // ============================================================================
-
-#[cfg(not(feature = "mem_safe"))]
-macro_rules! maybe_uninit_vec {
-    ($elem:expr; $n:expr) => {
-        {
-            let mut v = Vec::with_capacity($n);
-            unsafe { v.set_len($n); }
-            v
-        }
-    };
-
-    ($($tokens:tt)*) => { vec!($($tokens)*) };
-}
-
-#[macro_export]
-#[cfg(feature = "mem_safe")]
-macro_rules! maybe_uninit_vec { ($($tokens:tt)*) => { vec!($($tokens)*) }; }
-
 
 #[macro_export]
 macro_rules! make_mut {
