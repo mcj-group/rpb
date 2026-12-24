@@ -119,14 +119,14 @@ impl<'a, T: Copy + Send + Sync> Transpose<'a, T>
 
 struct BlockTrans<'a, T, C> {
     a: &'a [T],
-    b: Destination<'a, T>,
+    b: Destination<'a, MaybeUninit<T>>,
     oa: &'a [C],
     ob: &'a [C],
 }
 
 impl<'a, T: Copy + Send + Sync, C: PrimInt + Sync> BlockTrans<'a, T, C>
 {
-    fn new(a: &'a [T], b: &'a mut [T], oa: &'a [C], ob: &'a [C]) -> Self {
+    fn new(a: &'a [T], b: &'a mut [MaybeUninit<T>], oa: &'a [C], ob: &'a [C]) -> Self {
         Self { a, b: Destination::new(b), oa, ob }
     }
 
@@ -149,7 +149,7 @@ impl<'a, T: Copy + Send + Sync, C: PrimInt + Sync> BlockTrans<'a, T, C>
                     for k in 0..len {
                         // SAFETY: Each cell owns a disjoint destination range
                         // of this length from the scan of transposed counts.
-                        unsafe { self.b.write(sb + k, self.a[sa + k]); }
+                        unsafe { self.b.write(sb + k, MaybeUninit::new(self.a[sa + k])); }
                     }
                 }
             });
@@ -175,12 +175,14 @@ impl<'a, T: Copy + Send + Sync, C: PrimInt + Sync> BlockTrans<'a, T, C>
     }
 }
 
+/// Initialize all of `to` in bucket order.
+///
 /// # Safety
 /// The counts must partition each input block into consecutive buckets.
 /// C must be u32 or usize and represent all offsets up to n.
 pub(super) unsafe fn transpose_buckets<T, C>(
     from: &[T],
-    to: &mut [T],
+    to: &mut [MaybeUninit<T>],
     counts: &mut [C],
     offsets: &mut Vec<usize>,
     n: usize,
@@ -226,7 +228,7 @@ pub(super) unsafe fn transpose_buckets<T, C>(
                 let len = counts[i * num_buckets + j].to_usize().unwrap();
                 for _ in 0..len {
                     // SAFETY: The exclusive scan assigns each cell its own range.
-                    unsafe { dest.write(d_offset, from[s_offset]); }
+                    unsafe { dest.write(d_offset, MaybeUninit::new(from[s_offset])); }
                     d_offset+=1; s_offset+=1;
                 }
             }

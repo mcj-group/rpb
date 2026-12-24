@@ -1,4 +1,4 @@
-use std::mem::size_of;
+use std::mem::{size_of, MaybeUninit};
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -32,6 +32,7 @@ use num_traits::PrimInt;
 use crate::utilities::{log2_up, hash64};
 use crate::internal::{quick_sort, bucket_sort};
 use crate::internal::transpose::transpose_buckets;
+use crate::internal::merge_sort::as_uninit_slice_mut;
 
 
 const QUICKSORT_THRESHOLD: usize = 16384;
@@ -85,13 +86,51 @@ where
     else { bucket_sort(inp, less, stable); }
 }
 
+// Keep an in-place input borrowed only until its blocks have been copied.
+enum Buffers<'a, T> {
+    InPlace(&'a mut [T]),
+    Separate(&'a [T], &'a mut [MaybeUninit<T>]),
+}
+
+impl<'a, T: Copy> Buffers<'a, T> {
+    fn input(&self) -> &[T] {
+        match self {
+            Self::InPlace(a) => a,
+            Self::Separate(a, _) => a,
+        }
+    }
+
+    fn destination(self) -> &'a mut [MaybeUninit<T>] {
+        match self {
+            // SAFETY: Transposition only writes valid copies, even on unwind.
+            Self::InPlace(a) => unsafe { as_uninit_slice_mut(a) },
+            Self::Separate(_, out) => out,
+        }
+    }
+}
+
+pub fn sample_sorted<T, F>(inp: &[T], less: F, stable: bool) -> Vec<T>
+where
+    T: Copy + Send + Sync,
+    F: Fn(T, T) -> bool + Copy + Send + Sync,
+{
+    let n = inp.len();
+    let mut out = Vec::with_capacity(n);
+    sample_sort_dispatch(Buffers::Separate(inp, &mut out.spare_capacity_mut()[..n]), less, stable);
+    // SAFETY: Either the small-input copy or the transpose filled all slots.
+    unsafe { out.set_len(n); }
+    out
+}
+
 pub fn sample_sort<T, F>(inp: &[T], out: &mut [T], less: F, stable: bool)
 where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
     assert_eq!(inp.len(), out.len());
-    sample_sort_dispatch(Some(inp), out, less, stable);
+    // SAFETY: The sort never replaces an initialized slot with uninitialized data.
+    let dest = unsafe { as_uninit_slice_mut(out) };
+    sample_sort_dispatch(Buffers::Separate(inp, dest), less, stable);
 }
 
 pub fn sample_sort_inplace<T, F>(arr: &mut [T], less: F, stable: bool)
@@ -99,34 +138,36 @@ where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
-    sample_sort_dispatch(None, arr, less, stable);
+    sample_sort_dispatch(Buffers::InPlace(arr), less, stable);
 }
 
-fn sample_sort_dispatch<T, F>(inp: Option<&[T]>, out: &mut [T], less: F, stable: bool)
+fn sample_sort_dispatch<T, F>(buffers: Buffers<'_, T>, less: F, stable: bool)
 where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
-    if out.len() < u32::MAX as usize {
-        sample_sort_::<u32, _, _>(inp, out, less, stable);
+    if buffers.input().len() < u32::MAX as usize {
+        sample_sort_::<u32, _, _>(buffers, less, stable);
     } else {
-        sample_sort_::<usize, _, _>(inp, out, less, stable);
+        sample_sort_::<usize, _, _>(buffers, less, stable);
     }
 }
 
-fn sample_sort_<C, T, F>(inp: Option<&[T]>, out: &mut [T], less: F, stable: bool)
+fn sample_sort_<C, T, F>(buffers: Buffers<'_, T>, less: F, stable: bool)
 where
     C: PrimInt + Default + Send + Sync,
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
-    let n = out.len();
+    let n = buffers.input().len();
     if n < QUICKSORT_THRESHOLD {
-        if let Some(src) = inp { out.copy_from_slice(src); }
+        let out = match buffers {
+            Buffers::InPlace(a) => a,
+            Buffers::Separate(src, dest) => dest.write_copy_of_slice(src),
+        };
         seq_sort_inplace(out, less, stable);
     } else {
-        // In-place sorting reads out only until the input copy is complete.
-        let inp = inp.unwrap_or(&*out);
+        let inp = buffers.input();
         let (bucket_quotient, block_quotient) =
             if size_of::<T>() > 8 { (3, 3) } else { (4, 4) };
         let sqrt = f64::sqrt(n as f64) as usize;
@@ -168,6 +209,7 @@ where
 
         // move data from blocks to buckets
         let mut bucket_offsets = Vec::<usize>::new();
+        let out = buffers.destination();
         // SAFETY: Each row counts precisely its block. The dispatch above
         // selects a count type wide enough for their sum, including n.
         unsafe {
@@ -176,6 +218,9 @@ where
                 n, block_size, num_blocks, num_buckets,
             );
         }
+
+        // SAFETY: The scanned bucket ranges cover 0..n and all workers joined.
+        let out = unsafe { out.assume_init_mut() };
 
         // sort within each bucket
         out

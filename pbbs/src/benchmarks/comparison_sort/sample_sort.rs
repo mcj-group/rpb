@@ -26,10 +26,8 @@
 
 pub fn comp_sort<T, F>(inp: &[T], cmp: F, stable: bool) -> Vec<T>
 where
-    T: Copy + Send + Sync + Default,
+    T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
-    let mut out = vec![T::default(); inp.len()];
-    parlay::internal::sample_sort(inp, &mut out, cmp, stable);
-    out
+    parlay::internal::sample_sorted(inp, cmp, stable)
 }
