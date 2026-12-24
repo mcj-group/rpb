@@ -29,7 +29,7 @@ use rayon;
 use rayon::prelude::*;
 use num_traits::cast::ToPrimitive;
 
-use crate::{DefInt, maybe_uninit_vec};
+use crate::DefInt;
 use crate::internal::sequence_ops::scan_inplace;
 
 const SEQ_THRESHOLD: usize = 8192;
@@ -172,22 +172,24 @@ fn count_sort_helper<T, F>(
     debug_assert_eq!(_t as usize, n);
 
     // calculate destination offsets
-    let dest_offsets = maybe_uninit_vec![0usize; num_blocks * num_buckets];
+    let mut dest_offsets = Vec::<usize>::with_capacity(m);
+    let dst = dest_offsets.as_mut_ptr() as usize;
+    let out_base = out.as_mut_ptr() as usize;
 
     bucket_offsets[..num_buckets]
         .par_iter()
         .enumerate()
         .for_each(|(i, bo)| {
-            let mut v = *bo as usize * size_of::<T>() + out.as_ptr() as usize;
+            let mut v = out_base + *bo as usize * size_of::<T>();
             for j in 0..num_blocks {
-                unsafe {
-                    (dest_offsets.as_ptr() as *mut usize)
-                        .add(j * num_buckets + i)
-                        .write(v);
-                }
-                v += counts[j * num_buckets + i] as usize * size_of::<T>();
+                let idx = j * num_buckets + i;
+                // SAFETY: Each iteration owns column i, and idx is below m.
+                unsafe { (dst as *mut usize).add(idx).write(v); }
+                v += counts[idx] as usize * size_of::<T>();
             }
         });
+    // SAFETY: All columns have finished, including entries with zero counts.
+    unsafe { dest_offsets.set_len(m); }
 
     // write the results in destination
     inp
