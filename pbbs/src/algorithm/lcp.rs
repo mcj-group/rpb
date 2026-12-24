@@ -122,19 +122,19 @@ pub fn atomic_lcp(s: &[DefChar], sa: &[DefAtomInt]) -> Vec<DefAtomInt> {
 
     // compare first len characters of adjacent strings from SA.
     let l: Vec<_> = (0..n-1).into_par_iter().map(|i| {
+        let left = sa[i].load(ORDER) as usize;
+        let right = sa[i + 1].load(ORDER) as usize;
         let mut j = 0;
-        let max_j = len.min(n-sa[i].load(ORDER) as usize);
+        let max_j = len.min(n - left);
         while j < max_j &&
             {
                 #[cfg(feature = "mem_safe")]
                 {
-                    s[sa[i].load(ORDER) as usize + j]
-                        == s[sa[i+1].load(ORDER) as usize + j]
+                    s[left + j] == s[right + j]
                 }
                 #[cfg(not(feature = "mem_safe"))]
                 unsafe {
-                    s.as_ptr().add(sa[i].load(ORDER) as usize + j).read()
-                        == s.as_ptr().add(sa[i+1].load(ORDER) as usize + j).read()
+                    s.as_ptr().add(left + j).read() == s.as_ptr().add(right + j).read()
                 }
             }
         { j+=1; }
