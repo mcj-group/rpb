@@ -26,42 +26,19 @@ use rayon::prelude::*;
 // ============================================================================
 
 
-use crate::DefChar;
-
-#[cfg(not(any(feature = "AW_safe", feature = "sng_ind_atomic")))]
-use crate::{lcp::lcp, suffix_array::suffix_array};
-#[cfg(any(feature = "AW_safe", feature = "sng_ind_atomic"))]
-use crate::{ORDER, DefAtomInt, lcp::atomic_lcp, suffix_array::suffix_array};
+use crate::{DefChar, ORDER, DefAtomInt, lcp::lcp, suffix_array::suffix_array};
 
 type Result = (usize, usize, usize);
 
-#[cfg(not(any(feature = "AW_safe", feature = "sng_ind_atomic")))]
 pub fn lrs(s: &[DefChar]) -> Result {
     let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
 
+    if s.len() < 2 { return (0, 0, 0); }
     let sa = suffix_array(s);
     t.next("suffix_array");
 
-    let lcps = lcp(s, &sa);
-    t.next("lcps");
-
-    let idx = (&lcps).into_par_iter().enumerate().reduce(
-        || (0, &0),
-        |a, b| if a.1 < b.1 { b } else { a }
-    ).0;
-    t.next("max_element");
-
-    (lcps[idx] as usize, sa[idx] as usize, sa[idx+1] as usize)
-}
-
-#[cfg(any(feature = "AW_safe", feature = "sng_ind_atomic"))]
-pub fn lrs(s: &[DefChar]) -> Result {
-    let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
-
-    let sa = suffix_array(s);
-    t.next("suffix_array");
-
-    let lcps = atomic_lcp(s, &sa);
+    // SAFETY: suffix_array produced the ordered permutation for this input.
+    let lcps = unsafe { lcp(s, &sa) };
     t.next("lcps");
 
     let dummy = DefAtomInt::default();
