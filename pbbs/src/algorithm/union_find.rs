@@ -92,22 +92,15 @@ impl AtomicUnionFind {
         Self { parents }
     }
 
-    fn is_root(&self, u: DefIntS) -> bool {
-        self.parents[u as usize].load(ORD) < 0
-    }
-
-    pub fn find(&self, u: DefIntS) -> DefIntS {
-        if self.is_root(u) { return u; }
+    pub fn find(&self, mut u: DefIntS) -> DefIntS {
         let mut p = self.parents[u as usize].load(ORD);
-        if self.is_root(p) { return p; }
-
-        let mut u = u;
+        if p < 0 { return u; }
         loop {
             let gp = self.parents[p as usize].load(ORD);
+            if gp < 0 { return p; }
             self.parents[u as usize].store(gp, ORD);
             u = p;
             p = gp;
-            if self.is_root(p) { return p;}
         }
     }
 
