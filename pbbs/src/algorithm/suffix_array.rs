@@ -1,4 +1,5 @@
 use std::mem::MaybeUninit;
+use std::sync::atomic::AtomicBool;
 #[cfg(not(feature = "rng_ind_safe"))]
 use std::slice::from_raw_parts_mut;
 // ============================================================================
@@ -132,18 +133,28 @@ fn split_segment_top(
     (initial_segments(&names), c)
 }
 
-// Assign dense ranks starting at 1. Zero is reserved for the end of a suffix.
-fn pack_prefixes(ss: &[DefChar], flags: &mut [DefInt]) -> (Vec<u128>, DefInt) {
-    let mut m = 1;
-    for flag in flags.iter_mut() {
-        let present = *flag;
-        *flag = m;
-        m += present;
+fn pack_prefixes(ss: &[DefChar]) -> (Vec<u128>, DefInt) {
+    let n = ss.len();
+    // Repeated bytes can mark the same flag. Only read the alphabet after the join.
+    let present = [const { AtomicBool::new(false) }; 256];
+    let mark = |i: usize| {
+        let flag = &present[ss[i] as usize];
+        if !flag.load(ORDER) {
+            flag.store(true, ORDER);
+        }
+    };
+    (0..n).into_par_iter().with_gran(1000).for_each(mark);
+
+    // Assign dense ranks starting at 1. Zero is reserved for the end of a suffix.
+    let mut flags = [0; 256];
+    let mut m: DefInt = 1;
+    for (rank, flag) in flags.iter_mut().zip(&present) {
+        *rank = m;
+        m += DefInt::from(flag.load(ORDER));
     }
 
     // Reserve 96 bits for characters and 32 for the suffix position.
     let nchars = (96.0 / (m as f64).log2()).floor() as usize;
-    let n = ss.len();
     let padded = (0..n + nchars - 1).into_par_iter();
     let rank = |i: usize| if i < n { flags[ss[i] as usize] } else { 0 };
 
@@ -176,34 +187,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
     if n == 0 { return Vec::new(); }
     // Both the suffix positions and the one-based ranks must fit in DefInt.
     assert!(n <= DefInt::MAX as usize);
-    let mut flags = vec![DefInt::default(); 256];
-    #[cfg(feature = "AW_safe")]
-    {
-        let atom_flags = (0..256)
-            .map(|_| DefAtomInt::new(0))
-            .collect::<Vec<_>>();
-        let f = |i| {
-            if atom_flags[ss[i] as usize].load(ORDER)==0 {
-                atom_flags[ss[i] as usize].store(1, ORDER);
-            }
-        };
-        (0..n).into_par_iter().with_gran(1024).for_each(f);
-        flags.iter_mut().enumerate().for_each(
-            |(i, f)| *f = atom_flags[i].load(ORDER)
-        );
-    }
-    #[cfg(not(feature = "AW_safe"))]
-    {
-        let flags_ptr = flags.as_ptr() as usize;
-        let f = |i| {
-            if flags[ss[i] as usize]==0 {
-                unsafe { (flags_ptr as *mut DefInt).add(ss[i] as usize).write(1); }
-            }
-        };
-        (0..n).into_par_iter().with_gran(1024).for_each(f);
-    }
-
-    let (mut cl, nchars) = pack_prefixes(ss, &mut flags);
+    let (mut cl, nchars) = pack_prefixes(ss);
     t.next("copy into 128bit int");
 
     // sort based on packed words
@@ -437,34 +421,7 @@ pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
 
     if n == 0 { return Vec::new(); }
     assert!(n <= DefInt::MAX as usize);
-    let mut flags = vec![DefInt::default(); 256];
-    #[cfg(feature = "AW_safe")]
-    {
-        let atom_flags = (0..256)
-            .map(|_| DefAtomInt::new(0))
-            .collect::<Vec<_>>();
-        let f = |i| {
-            if atom_flags[ss[i] as usize].load(ORDER)==0 {
-                atom_flags[ss[i] as usize].store(1, ORDER);
-            }
-        };
-        (0..n).into_par_iter().with_gran(1024).for_each(f);
-        flags.iter_mut().enumerate().for_each(
-            |(i, f)| *f = atom_flags[i].load(ORDER)
-        );
-    }
-    #[cfg(not(feature = "AW_safe"))]
-    {
-        let flags_ptr = flags.as_ptr() as usize;
-        let f = |i| {
-            if flags[ss[i] as usize]==0 {
-                unsafe { (flags_ptr as *mut DefInt).add(ss[i] as usize).write(1); }
-            }
-        };
-        (0..n).into_par_iter().with_gran(1024).for_each(f);
-    }
-
-    let (mut cl, nchars) = pack_prefixes(ss, &mut flags);
+    let (mut cl, nchars) = pack_prefixes(ss);
     t.next("copy into 128bit int");
 
     // sort based on packed words
