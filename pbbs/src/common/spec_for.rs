@@ -28,9 +28,8 @@ use std::ops::Range;
 use std::cmp::{min, max};
 use std::sync::atomic::AtomicU32;
 use rayon::prelude::*;
-use enhanced_rayon::prelude::*;
 use parlay::utilities::write_min;
-use crate::ORDER;
+use std::sync::atomic::Ordering::SeqCst;
 
 
 
@@ -48,7 +47,7 @@ impl Reservation {
     }
 
     pub fn get(&self) -> u32 {
-        self.0.load(ORDER)
+        self.0.load(SeqCst)
     }
 
     pub fn reserve(&self, i: u32) -> bool {
@@ -56,20 +55,20 @@ impl Reservation {
     }
 
     pub fn reserved(&self) -> bool {
-        self.0.load(ORDER) < Self::MAX_IDX
+        self.0.load(SeqCst) < Self::MAX_IDX
     }
 
     pub fn reset(&self) {
-        self.0.store(Self::MAX_IDX, ORDER)
+        self.0.store(Self::MAX_IDX, SeqCst)
     }
 
     pub fn check(&self, i: u32) -> bool {
-        self.0.load(ORDER) == i
+        self.0.load(SeqCst) == i
     }
 
     pub fn check_reset(&self, i: u32) -> bool {
-        if self.0.load(ORDER) == i {
-            self.0.store(Self::MAX_IDX, ORDER); true
+        if self.0.load(SeqCst) == i {
+            self.0.store(Self::MAX_IDX, SeqCst); true
         } else {
             false
         }
@@ -82,8 +81,6 @@ pub trait SpecFor<T, F> {
         reserve: T,
         commit: F,
         granularity: usize,
-        rcs: Option<usize>,
-        ccs: Option<usize>
     ) -> Result<usize, String> where
         T: Fn(usize) -> bool + Send + Sync,
         F: Fn(usize) -> bool + Send + Sync;
@@ -95,8 +92,6 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
         reserve: T,
         commit: F,
         granularity: usize,
-        rcs: Option<usize>,
-        ccs: Option<usize>
     ) -> Result<usize, String> where
         T: Fn(usize) -> bool + Send + Sync,
         F: Fn(usize) -> bool + Send + Sync,
@@ -116,8 +111,6 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
             mut total_processed,
             mut number_done
         ) = (0usize, 0usize, 0usize, s);
-        let r_chunk_size = rcs.unwrap_or(granularity);
-        let c_chunk_size = ccs.unwrap_or(granularity);
 
         let mut i_hold = Vec::<u32>::new();
         let mut idxs = Vec::<u32>::with_capacity(max_round_size);
@@ -137,7 +130,6 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
             idxs.spare_capacity_mut()[..size]
                 .par_iter_mut()
                 .zip(keep.spare_capacity_mut()[..size].par_iter_mut())
-                .with_gran(r_chunk_size)
                 .enumerate()
                 .for_each(|(i, (ii, ki))| {
                     let idx = if i < number_keep { i_hold[i] }
@@ -155,7 +147,6 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
             // commit
             keep
                 .par_iter_mut()
-                .with_gran(c_chunk_size)
                 .enumerate()
                 .for_each(|(i, ki)| {
                     if *ki { *ki = !commit(idxs[i] as usize); }
@@ -190,8 +181,6 @@ pub trait StatefulSpecFor<T, F, S> {
         commit: F,
         state: S,
         granularity: usize,
-        rcs: Option<usize>,
-        ccs: Option<usize>
     ) -> Result<usize, String>
     where
         T: Fn(usize, &mut S) -> bool + Send + Sync,
@@ -206,8 +195,6 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
         commit: F,
         _st: S,
         granularity: usize,
-        rcs: Option<usize>,
-        ccs: Option<usize>
     ) -> Result<usize, String>
     where
         T: Fn(usize, &mut S)->bool + Send + Sync,
@@ -229,8 +216,6 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
             mut total_processed,
             mut number_done
         ) = (0usize, 0usize, 0usize, s);
-        let r_chunk_size = rcs.unwrap_or(granularity);
-        let c_chunk_size = ccs.unwrap_or(granularity);
 
         let mut i_hold = Vec::<u32>::new();
         let mut idxs = Vec::<u32>::with_capacity(max_round_size);
@@ -254,7 +239,6 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
                 &mut state[..size]
             )
                 .into_par_iter()
-                .with_gran(r_chunk_size)
                 .enumerate()
                 .for_each(
                     |(i, (ii, ki, si))| {
@@ -276,8 +260,6 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
                 &mut state[..size]
             )
                 .into_par_iter()
-                .with_min_len(c_chunk_size)
-                .with_max_len(c_chunk_size)
                 .enumerate()
                 .for_each(
                     |(i, (ki, si))| {

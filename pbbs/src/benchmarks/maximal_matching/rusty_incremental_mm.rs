@@ -109,8 +109,6 @@ pub fn maximal_matching(ea: &EdgeArray) -> Vec<DefInt> {
         reserve,
         commit,
         10,
-        Some(1024),
-        Some(2048)
     ).unwrap();
 
     t.next("speculative_for");

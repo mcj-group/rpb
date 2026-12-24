@@ -95,14 +95,11 @@ pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
         } else { false }
     };
 
-    let (rcs, ccs) = (Some(1024), Some(4096));
     (0..m).stateful_spec_for(
         reserve,
         commit,
         SFState { u: -1, v: -1 },
         100,
-        rcs,
-        ccs
     ).expect("failed speculative for");
 
     parlay::primitives::filter_map(&rs, Reservation::reserved, Reservation::get)

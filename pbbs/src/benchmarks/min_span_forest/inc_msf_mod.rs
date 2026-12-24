@@ -140,10 +140,9 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
         }
     };
 
-    let (rcs, ccs) = (Some(1024), Some(2048));
     t.next("init");
     (0..m)
-        .spec_for(reserve, commit, 20, rcs, ccs)
+        .spec_for(reserve, commit, 20)
         .expect("failed speculative for");
     t.next("speculative_for");
 

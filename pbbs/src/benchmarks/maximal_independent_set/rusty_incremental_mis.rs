@@ -84,8 +84,6 @@ pub fn maximal_independent_set(g: &Graph) -> Vec<u8> {
         commit,
         MISState { flag: 0 },
         20,
-        Some(64),
-        Some(256)
     ).expect("failed speculative for");
 
     #[cfg(not(feature = "AW_safe"))]
