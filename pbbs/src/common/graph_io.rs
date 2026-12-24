@@ -55,20 +55,19 @@ pub fn read_graph_from_file(fname: &str) -> Graph {
         n,
         m,
     };
-    unsafe { g.offsets.set_len(n+1); g.edges.set_len(m); }
 
     verbose_println!("reading offsets...");
     for i in 0..n {
         let tt = lines.next().unwrap().unwrap();
         let ttt = tt.parse();
         if ttt.is_err() { println!("{i}, {tt}") }
-        g.offsets[i] = ttt.unwrap();
+        g.offsets.push(ttt.unwrap());
     }
-    g.offsets[n] = m as DefInt;
+    g.offsets.push(DefInt::try_from(m).expect("graph offsets must fit in u32"));
 
     verbose_println!("reading edges...");
-    for i in 0..m {
-        g.edges[i] = lines.next().unwrap().unwrap().parse().unwrap();
+    for _ in 0..m {
+        g.edges.push(lines.next().unwrap().unwrap().parse().unwrap());
     }
 
     verbose_println!("graph generated.");
