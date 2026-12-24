@@ -33,6 +33,7 @@ use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
 
 use crate::{DefInt, DefChar, DefAtomInt, ORDER};
+use parlay::internal::sample_sort_inplace;
 use parlay::internal::sequence_ops::scan_inplace;
 use parlay::Timer;
 
@@ -191,7 +192,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
     t.next("copy into 128bit int");
 
     // sort based on packed words
-    cl.par_sort_unstable();
+    sample_sort_inplace(&mut cl, |a, b| a < b, false);
     t.next("sort");
 
     // identify segments of equal values
@@ -240,7 +241,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
                             c.0 = if o >= n { 0 } else { ranks[o] };
                         });
 
-                    ci.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                    sample_sort_inplace(ci, |a, b| a.0 < b.0, false);
                     l
                 }).collect();
         }
@@ -265,7 +266,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
                             cj.0 = if o >= n { 0 } else { ranks[o] };
                         });
 
-                    ci.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                    sample_sort_inplace(ci, |a, b| a.0 < b.0, false);
                     l as DefInt
                 }).collect();
         }
@@ -425,7 +426,7 @@ pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
     t.next("copy into 128bit int");
 
     // sort based on packed words
-    cl.par_sort_unstable();
+    sample_sort_inplace(&mut cl, |a, b| a < b, false);
     t.next("sort");
 
     // identify segments of equal values
@@ -477,7 +478,7 @@ pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
                             c.0 = if o >= n { 0 } else { ranks[o].load(ORDER) };
                         });
 
-                    ci.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                    sample_sort_inplace(ci, |a, b| a.0 < b.0, false);
                     l
                 }).collect();
         }
@@ -502,7 +503,7 @@ pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
                             cj.0 = if o >= n { 0 } else { ranks[o].load(ORDER) };
                         });
 
-                    ci.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                    sample_sort_inplace(ci, |a, b| a.0 < b.0, false);
                     l as DefInt
                 }).collect();
         }
