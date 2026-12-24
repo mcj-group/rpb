@@ -61,7 +61,8 @@ where
     unsafe { dest.set_len(m); }
 }
 
-fn pack_helper<T, F>(arr_f: F, flags:&[bool], dest: &mut Vec<T>)
+/// Pack selected values in order, evaluating the generator only for set flags.
+pub fn pack_by<T, F>(arr_f: F, flags:&[bool], dest: &mut Vec<T>)
 where
     T: Copy + Clone + Send + Sync,
     F: Fn(usize) -> T + Send + Sync,
@@ -103,7 +104,7 @@ where
 {
     if arr.len() > 0 {
         let arr_f = |i| arr[i];
-        pack_helper(arr_f, flags, dest);
+        pack_by(arr_f, flags, dest);
     } else { *dest = vec![]; }
 }
 
@@ -113,7 +114,7 @@ where
     T: Copy + Send + Sync + Clone + PrimInt
 {
     let arr_f = |i| T::from(i).expect("pack_index: invalid conversion");
-    pack_helper(arr_f, flags, dest);
+    pack_by(arr_f, flags, dest);
 }
 
 

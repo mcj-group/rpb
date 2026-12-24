@@ -114,18 +114,9 @@ pub fn maximal_matching(ea: &EdgeArray) -> Vec<DefInt> {
     ).unwrap();
 
     t.next("speculative_for");
+    let flags: Vec<_> = rs.par_iter().map(|r| r.reserved()).collect();
     let mut matching_idx = vec![];
-    parlay::primitives::pack(
-        &rs
-            .par_iter()
-            .map(|r| r.get() as DefInt)
-            .collect::<Vec<DefInt>>(),
-        &rs
-            .par_iter()
-            .map(|r| r.reserved())
-            .collect::<Vec<bool>>(),
-        &mut matching_idx
-    );
+    parlay::primitives::pack_by(|i| rs[i].get(), &flags, &mut matching_idx);
 
     t.next("pack");
     crate::time_loop::diagnostics::progress("matches", matching_idx.len());
