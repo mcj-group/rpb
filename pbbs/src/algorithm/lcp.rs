@@ -98,7 +98,7 @@ pub fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefInt> {
         let rq = RangeMin::new(&l, |a, b| a < b, 111);
         t.next("make range");
 
-        remain = remain.into_par_iter().filter(|&i| {
+        remain = parlay::primitives::filter(&remain, |&i| {
             if sa[i] as usize + len >= n {
                 unsafe {(l.as_ptr() as *mut DefInt).add(i).write(len as DefInt);}
                 return false;
@@ -111,7 +111,7 @@ pub fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefInt> {
                 return false;
             }
             else { return true; }
-        }).collect();
+        });
         t.next("filter");
 
         len *= 2;
@@ -181,7 +181,7 @@ pub fn atomic_lcp(s: &[DefChar], sa: &[DefAtomInt]) -> Vec<DefAtomInt> {
         let rq = AtomU32RangeMin::new(&l, |a, b| a < b, 111);
         t.next("make range");
 
-        remain = remain.into_par_iter().filter(|&i| {
+        remain = parlay::primitives::filter(&remain, |&i| {
             let left = sa[i].load(ORDER) as usize;
             if left + len >= n {
                 l[i].store(len as DefInt, ORDER);
@@ -195,7 +195,7 @@ pub fn atomic_lcp(s: &[DefChar], sa: &[DefAtomInt]) -> Vec<DefAtomInt> {
                 return false;
             }
             else { return true; }
-        }).collect();
+        });
         t.next("filter");
 
         len *= 2;

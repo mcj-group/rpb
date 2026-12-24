@@ -214,11 +214,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
 
         let is_seg = |s: &Seg| s.l > 1;
         // only keep segments that are longer than 1 (otherwise already sorted)
-        let segs: Vec<_> = seg_outs[..n_keys]
-            .par_iter()
-            .cloned()
-            .filter(is_seg)
-            .collect();
+        let segs = parlay::primitives::filter(&seg_outs[..n_keys], is_seg);
         let n_segs = segs.len();
         if n_segs == 0 { break; }
         t.next("filter and scan");
@@ -452,11 +448,7 @@ pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
 
         let is_seg = |s: &Seg| s.l > 1;
         // only keep segments that are longer than 1 (otherwise already sorted)
-        let segs: Vec<_> = seg_outs[..n_keys]
-            .par_iter()
-            .cloned()
-            .filter(is_seg)
-            .collect();
+        let segs = parlay::primitives::filter(&seg_outs[..n_keys], is_seg);
         let n_segs = segs.len();
         if n_segs == 0 { break; }
         t.next("filter and scan");

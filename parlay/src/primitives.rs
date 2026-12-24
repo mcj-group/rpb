@@ -140,6 +140,15 @@ where
 }
 
 
+/// Keep selected elements in input order, evaluating the predicate once.
+pub fn filter<T, P>(input: &[T], predicate: P) -> Vec<T>
+where
+    T: Copy + Send + Sync,
+    P: Fn(&T) -> bool + Send + Sync,
+{
+    filter_map(input, predicate, |&item| item)
+}
+
 /// Evaluate the predicate once while counting each block, then map survivors.
 pub fn filter_map<A, T, P, F>(input: &[A], predicate: P, map: F) -> Vec<T>
 where
