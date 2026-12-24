@@ -130,7 +130,7 @@ where
         n = l;
     }
 
-    insertion_sort(inp, less);
+    insertion_sort(&mut inp[..n], less);
 }
 
 /// Parallel quick sort

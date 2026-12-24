@@ -45,6 +45,7 @@ fn radix_step<T: Copy>(
     keys
         .iter()
         .zip(inp.iter())
+        .rev()
         .for_each(|(&k, &v)| {
             let c = &mut counts[k as usize];
             *c -= 1;
