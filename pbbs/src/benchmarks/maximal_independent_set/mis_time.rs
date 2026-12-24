@@ -49,12 +49,17 @@ define_algs!(
 );
 
 pub fn run(alg: Algs, rounds: usize, g: Graph) -> (Vec<u8>, Duration) {
-    let mis = match alg {
-        Algs::SERIAL => serial_mis::maximal_independent_set,
-        Algs::RUSTINC => rusty_incremental_mis::maximal_independent_set,
-    };
-
-    time_loop("mis", rounds, Duration::from_secs(1), || mis(&g))
+    let delay = Duration::from_secs(1);
+    match alg {
+        Algs::SERIAL => time_loop("mis", rounds, delay, || serial_mis::maximal_independent_set(&g)),
+        Algs::RUSTINC => {
+            use rayon::prelude::*;
+            let (flags, elapsed) = time_loop("mis", rounds, delay, || {
+                rusty_incremental_mis::maximal_independent_set(&g)
+            });
+            (flags.into_par_iter().map(|f| f.into_inner()).collect(), elapsed)
+        }
+    }
 }
 
 fn main() {

@@ -1,4 +1,3 @@
-#[cfg(feature = "AW_safe")]
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -33,61 +32,39 @@ use crate::graph::Graph;
 use spec_for::StatefulSpecFor;
 
 
+// As in MISstep, each speculative slot holds two single-word references.
+#[repr(C)]
 #[derive(Clone)]
-struct MISState {
+struct MISState<'a> {
     flag: u8,
+    flags: &'a Vec<AtomicU8>,
+    graph: &'a Graph,
 }
 
-pub fn maximal_independent_set(g: &Graph) -> Vec<u8> {
-    let n = g.n;
-    #[cfg(not(feature = "AW_safe"))]
-    let flags: Vec<u8> = (0..n)
-        .into_par_iter()
-        .map(|_| 0)
-        .collect();
-    #[cfg(feature = "AW_safe")]
-    let flags: Vec<AtomicU8> = (0..n)
-        .into_par_iter()
-        .map(|_| AtomicU8::new(0))
-        .collect();
-    #[cfg(not(feature = "AW_safe"))]
-    let flags_ptr = flags.as_ptr() as usize;
-
-    let reserve = |i: usize, s: &mut MISState| -> bool {
+pub fn maximal_independent_set(g: &Graph) -> Vec<AtomicU8> {
+    let flags = (0..g.n).into_par_iter().map(|_| AtomicU8::new(0)).collect();
+    let reserve = |i: usize, s: &mut MISState| {
         s.flag = 1;
-        let v = g.index(i);
+        let v = s.graph.index(i);
         for j in 0..v.degree {
             let ngh = v.neighbors[j] as usize;
             if ngh < i {
-                #[cfg(not(feature = "AW_safe"))]
-                let f = flags[ngh];
-                #[cfg(feature = "AW_safe")]
-                let f = flags[ngh].load(Relaxed);
-
-                if f == 1 { s.flag = 2; return true; }
-                else if f == 0 { s.flag = 0; }
+                match s.flags[ngh].load(Relaxed) {
+                    1 => { s.flag = 2; break; }
+                    0 => s.flag = 0,
+                    _ => {}
+                }
             }
         }
         true
     };
-
-    let commit = |i: usize, s: &mut MISState| -> bool {
-        #[cfg(not(feature = "AW_safe"))]
-        unsafe { (flags_ptr as *mut u8).add(i).write(s.flag); }
-        #[cfg(feature = "AW_safe")]
-        { flags[i].store(s.flag, Relaxed); }
+    let commit = |i: usize, s: &mut MISState| {
+        s.flags[i].store(s.flag, Relaxed);
         s.flag > 0
     };
 
-    (0..n).stateful_spec_for(
-        reserve,
-        commit,
-        MISState { flag: 0 },
-        20,
-    ).expect("failed speculative for");
-
-    #[cfg(not(feature = "AW_safe"))]
-    return flags;
-    #[cfg(feature = "AW_safe")]
-    return flags.into_par_iter().map(|f| f.load(Relaxed)).collect();
+    let state = MISState { flag: 0, flags: &flags, graph: g };
+    (0..g.n).stateful_spec_for(reserve, commit, state, 20)
+        .expect("failed speculative for");
+    flags
 }

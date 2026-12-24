@@ -220,7 +220,8 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
         let mut i_hold = Vec::<u32>::new();
         let mut idxs = Vec::<u32>::with_capacity(max_round_size);
         let mut keep = Vec::<bool>::with_capacity(max_round_size);
-        let mut state = vec![_st; max_round_size];
+        let mut state: Vec<_> = (0..max_round_size).into_par_iter()
+            .map(|_| _st.clone()).collect();
 
         // main loop:
         while number_done < e {
