@@ -28,7 +28,10 @@ use rayon::prelude::*;
 #[cfg(feature = "AW_safe")]
 use std::sync::atomic::{AtomicBool};
 
+#[cfg(not(feature = "AW_safe"))]
 use parlay::primitives::pack_index;
+#[cfg(feature = "AW_safe")]
+use parlay::primitives::pack_index_by;
 use parlay::internal::sample_sort_inplace;
 use crate::{DefInt, DefIntS};
 use crate::graph::WghEdgeArray;
@@ -145,10 +148,8 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
     t.next("speculative_for");
 
     #[cfg(feature = "AW_safe")]
-    let msf_flags: Vec<_> = msf_flags
-        .into_par_iter()
-        .map(|f| f.into_inner())
-        .collect();
+    pack_index_by(&msf_flags, |flag| flag.load(ORDER), dest);
+    #[cfg(not(feature = "AW_safe"))]
     pack_index(&msf_flags, dest);
     t.next("pack");
 }

@@ -33,15 +33,14 @@ use crate::internal::sequence_ops::*;
 
 
 /* -------------------- Pack -------------------- */
-fn pack_serial_at<T, F>(arr_f: F, flags: &[bool], dest: &mut [MaybeUninit<T>])
+fn pack_serial_at<T, F>(arr_f: F, flags: impl Iterator<Item = bool>, dest: &mut [MaybeUninit<T>])
 where
     T: Copy,
     F: Fn(usize) -> T,
 {
     let mut k = 0;
-    let n = flags.len();
-    for i in 0..n {
-        if flags[i] {
+    for (i, selected) in flags.enumerate() {
+        if selected {
             dest[k].write(arr_f(i));
             k += 1;
         }
@@ -56,7 +55,7 @@ where
 {
     let m = sum_bool_serial(flags);
     *dest = Vec::with_capacity(m);
-    pack_serial_at(arr_f, flags, &mut dest.spare_capacity_mut()[..m]);
+    pack_serial_at(arr_f, flags.iter().copied(), &mut dest.spare_capacity_mut()[..m]);
     // SAFETY: pack_serial_at filled the entire slice.
     unsafe { dest.set_len(m); }
 }
@@ -75,11 +74,34 @@ where
         return;
     }
 
-    let mut sums: Vec<usize> = flags
-        .par_chunks(bls)
-        .map(|chunk| sum_bool_serial(chunk))
-        .collect();
+    let sums = flags.par_chunks(bls).map(sum_bool_serial).collect();
+    pack_from_counts(arr_f, flags, |&flag| flag, sums, dest);
+}
 
+/// Read flags directly from their backing storage after all writers have joined.
+/// The predicate must give the same answer during counting and packing.
+pub fn pack_index_by<T, B, P>(flags: &[B], selected: P, dest: &mut Vec<T>)
+where
+    T: PrimInt + Send + Sync,
+    B: Sync,
+    P: Fn(&B) -> bool + Send + Sync,
+{
+    let sums = flags.par_chunks(_BLOCK_SIZE)
+        .map(|block| block.iter().filter(|flag| selected(flag)).count())
+        .collect();
+    let index = |i| T::from(i).expect("pack_index_by: invalid conversion");
+    pack_from_counts(index, flags, selected, sums, dest);
+}
+
+fn pack_from_counts<T, B, F, P>(
+    arr_f: F, flags: &[B], selected: P, mut sums: Vec<usize>, dest: &mut Vec<T>,
+) where
+    T: Copy + Send + Sync,
+    B: Sync,
+    F: Fn(usize) -> T + Send + Sync,
+    P: Fn(&B) -> bool + Send + Sync,
+{
+    let bls = _BLOCK_SIZE;
     let m = scan_inplace(&mut sums, false, |a, b| a + b);
 
     *dest = Vec::with_capacity(m);
@@ -92,7 +114,7 @@ where
         .for_each(|(i, (out_chunk, flag_chunk))| {
             let s = i * bls;
             let arr_slice_f = |i| arr_f(s + i);
-            pack_serial_at(arr_slice_f, flag_chunk, out_chunk);
+            pack_serial_at(arr_slice_f, flag_chunk.iter().map(&selected), out_chunk);
         });
     // SAFETY: The scanned counts partition 0..m into fully written chunks.
     unsafe { dest.set_len(m); }
