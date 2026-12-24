@@ -58,7 +58,7 @@ pub fn run(
     let mean = time_loop(
         "lrs",
         rounds,
-        Duration::new(1, 0),
+        Duration::new(2, 0),
         || {},
         || { r = f(&inp); },
         || {}

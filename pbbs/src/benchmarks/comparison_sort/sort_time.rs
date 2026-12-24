@@ -74,7 +74,7 @@ pub fn run<T, F>(
     let mean = time_loop(
         "sort",
         rounds,
-        Duration::new(1, 0),
+        Duration::new(2, 0),
         || { r_clone.copy_from_slice(inp); },
         || { f(&mut r, less, stable) },
         || {}
