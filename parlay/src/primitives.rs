@@ -65,7 +65,7 @@ where
     F: Fn(usize) -> T + Send + Sync,
 {
     let n = flags.len();
-    let bls = _BLOCK_SIZE * 10;
+    let bls = _BLOCK_SIZE;
     let block_no =  num_blocks(n, bls);
     if block_no == 1 {
         pack_serial(arr_f, flags, dest);
@@ -144,7 +144,7 @@ where
     F: Fn(usize, *mut T) + Send + Sync,
 {
     let n = flags.len();
-    let bls = _BLOCK_SIZE * 10;
+    let bls = _BLOCK_SIZE;
     let block_no =  num_blocks(n, bls);
     if block_no == 1 { nc_pack_serial(arr_f, flags, dest); return; }
 
