@@ -139,17 +139,21 @@ pub fn seq_count_sort<T: Copy, F: ToPrimitive>(
     return counts;
 }
 
-fn count_sort_helper<T, F>(
+pub(super) fn count_sort_with_skip<T, F>(
     inp: &[T],
     out: &mut [MaybeUninit<T>],
     keys: &[F],
     num_buckets: usize,
-    _parallelism: f32
+    _parallelism: f32,
+    skip_if_one: bool,
 ) -> (Vec<DefInt>, bool) where
     T: Copy + Send + Sync,
     F: key::BucketKey,
 {
     let n = inp.len();
+    assert_eq!(inp.len(), out.len());
+    assert_eq!(inp.len(), keys.len());
+    assert!(inp.len() <= DefInt::MAX as usize);
     if n == 0 { return (vec![], false); }
     let num_threads = rayon::current_num_threads();
 
@@ -189,9 +193,14 @@ fn count_sort_helper<T, F>(
             v
         }).collect();
 
+    // Only callers that can keep using the input may skip the scatter.
+    let one_bucket = skip_if_one && bucket_offsets[..num_buckets].contains(&(n as DefInt));
+
     // scan (prefix sum) on offsets array
     let _t = scan_inplace(&mut bucket_offsets, false, |a, b| a + b);
     debug_assert_eq!(_t as usize, n);
+
+    if one_bucket { return (bucket_offsets, true); }
 
     // calculate destination offsets
     let mut dest_offsets = Vec::<usize>::with_capacity(m);
@@ -227,7 +236,7 @@ fn count_sort_helper<T, F>(
     return (bucket_offsets, false);
 }
 
-/// Sort by primitive integer keys and return the bucket offsets and skip flag.
+/// Always scatter, including when all keys belong to one bucket.
 /// A completed scatter initializes every slot in `out`.
 pub fn count_sort<T, F>(
     inp: &[T],
@@ -239,8 +248,5 @@ pub fn count_sort<T, F>(
     T: Copy + Send + Sync,
     F: key::BucketKey,
 {
-    assert_eq!(inp.len(), out.len());
-    assert_eq!(inp.len(), keys.len());
-    assert!(inp.len() <= DefInt::MAX as usize);
-    count_sort_helper(inp, out, keys, num_buckets, parallelism)
+    count_sort_with_skip(inp, out, keys, num_buckets, parallelism, false)
 }

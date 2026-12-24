@@ -30,7 +30,7 @@ use enhanced_rayon::prelude::*;
 
 use crate::DefInt;
 use crate::utilities::log2_up;
-use crate::internal::counting_sort::{count_sort, seq_count_sort_};
+use crate::internal::counting_sort::{count_sort_with_skip, seq_count_sort_};
 
 const RADIX: usize = 8;
 const MAX_BUCKETS: usize = 1 << RADIX;
@@ -154,10 +154,9 @@ unsafe fn integer_sort_r<const IN_PLACE: bool, T, F>(
             .collect();
         let num_bkts = if num_buckets == 0 {1 << key_bits} else {num_buckets};
 
-        let (offsets, one_bucket) = count_sort(inp, out, &get_bits, num_bkts, parallelism);
-        if one_bucket {
-            if !IN_PLACE { out.write_copy_of_slice(inp); }
-        } else if IN_PLACE {
+        let (offsets, one_bucket) = count_sort_with_skip(
+            inp, out, &get_bits, num_bkts, parallelism, IN_PLACE);
+        if IN_PLACE && !one_bucket {
             tmp.copy_from_slice(out);
         }
 
@@ -173,8 +172,8 @@ unsafe fn integer_sort_r<const IN_PLACE: bool, T, F>(
         let f = |i: usize| { (g(inp[i]) >> shift_bits) & mask };
         let get_bits = (0..n).into_par_iter().map(f).collect::<Vec<_>>();
 
-        let (offsets, one_bucket) = count_sort(
-            inp, out, &get_bits, num_outer_buckets, parallelism);
+        let (offsets, one_bucket) = count_sort_with_skip(
+            inp, out, &get_bits, num_outer_buckets, parallelism, !return_offsets);
         drop(get_bits);
 
         // A skipped scatter leaves both buffer roles unchanged.
