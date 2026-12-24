@@ -178,6 +178,11 @@ pub fn collect_reduce_few<T, HEQ>(
 {
     let n = inp.len();
     let num_threads = rayon::current_num_threads();
+    if num_buckets == 0 {
+        assert!(inp.is_empty());
+        res.clear();
+        return;
+    }
     let num_blocks = (4*num_threads).min(n/num_buckets/64) + 1;
 
     // if insufficient parallelism, do sequentially
@@ -217,7 +222,7 @@ pub fn collect_reduce<T, HEQ>(
     res: &mut Vec<T>
 ) where
     T: PrimInt + Send + Sync + Default,
-    HEQ: RCHashEq<IT=T> + HashEq<IT=T> + Send + Sync + Copy + Clone,
+    HEQ: RCHashEq<IT=T> + HashEq<IT=T> + Send + Sync + Copy + Clone + 'static,
     <HEQ as HashEq>::KT: PrimInt + Default + Send + Sync,
     <HEQ as RCHashEq>::KT: PrimInt + Default + Send + Sync,
 {
@@ -255,9 +260,11 @@ pub fn collect_reduce<T, HEQ>(
     unsafe { b.set_len(n); }
     t.next("sort");
 
-    // results
-    #[cfg(feature = "AW_safe")]
-    {
+    // Only the built-in u32 histogram has a proven one-partition-per-bin
+    // mapping. Arbitrary safe helpers can change their key or hash on a retry.
+    use std::any::TypeId;
+    use super::group_by::HistHelper;
+    if cfg!(feature = "AW_safe") || TypeId::of::<HEQ>() != TypeId::of::<HistHelper<u32, u32>>() {
         use std::sync::Mutex;
         let sums = (0..num_buckets)
             .into_par_iter()
@@ -288,31 +295,25 @@ pub fn collect_reduce<T, HEQ>(
 
         *res = sums.into_iter().map(|m| m.into_inner().unwrap()).collect();
     }
-    #[cfg(not(feature = "AW_safe"))]
-    {
-        let sums = (0..num_buckets)
-            .into_par_iter()
-            .map(|_| helper.init())
-            .collect::<Vec<_>>();
+    else {
+        let mut sums: Vec<_> = (0..num_buckets)
+            .into_par_iter().map(|_| helper.init()).collect();
+        let base = sums.as_mut_ptr() as usize;
 
         (0..num_blocks).into_par_iter().for_each(|i| {
-            let slice =
-                &b[block_offsets[i] as usize..block_offsets[i+1] as usize];
-
-            if i < gb.heavy_hitters {   // heavy hitters with all equal keys
+            let slice = &b[block_offsets[i] as usize..block_offsets[i+1] as usize];
+            // SAFETY: Equal u32 keys always have the same gb.op result,
+            // including heavy hitters. Only this worker can touch the bins
+            // in its partition. Each borrow ends before the next update.
+            if i < gb.heavy_hitters {
                 let k = helper.get_key(slice[0]).to_usize().unwrap();
-                helper.combine(
-                    unsafe { &mut *(sums.as_ptr().add(k) as *mut T) },
-                    slice
-                );
-            } else {    // shared blocks
-                for j in 0..slice.len() {
-                    let k = helper.get_key(slice[j]).to_usize().unwrap();
-                    debug_assert!(k < num_buckets);
-                    helper.update(
-                        unsafe { &mut *(sums.as_ptr().add(k) as *mut T) },
-                        helper.get_val(slice[j])
-                    );
+                assert!(k < num_buckets);
+                helper.combine(unsafe { &mut *(base as *mut T).add(k) }, slice);
+            } else {
+                for &item in slice {
+                    let k = helper.get_key(item).to_usize().unwrap();
+                    assert!(k < num_buckets);
+                    helper.update(unsafe { &mut *(base as *mut T).add(k) }, helper.get_val(item));
                 }
             }
         });

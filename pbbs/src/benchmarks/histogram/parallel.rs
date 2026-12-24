@@ -30,7 +30,7 @@ use parlay::internal::group_by::histogram_by_index;
 use crate::DefInt;
 
 
-pub fn hist<T: PrimInt + Default + Send + Sync>(
+pub fn hist<T: PrimInt + Default + Send + Sync + 'static>(
     inp: &[T],
     buckets: usize,
     res: &mut Vec<T>

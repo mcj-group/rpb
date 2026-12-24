@@ -68,7 +68,7 @@ where
 }
 
 #[derive(Clone, Copy)]
-struct HistHelper<T, K> {
+pub(super) struct HistHelper<T, K> {
     _t: PhantomData<T>,
     _k: PhantomData<K>
 }
@@ -118,8 +118,8 @@ pub fn histogram_by_index<T, K>(
     num_buckets: usize,
     res: &mut Vec<T>
 ) where
-    T: PrimInt + Default + Send + Sync,
-    K: PrimInt + Default + Send + Sync,
+    T: PrimInt + Default + Send + Sync + 'static,
+    K: PrimInt + Default + Send + Sync + 'static,
 {
     let helper = HistHelper::<T, K>::new();
     collect_reduce(inp, helper, num_buckets, res);
