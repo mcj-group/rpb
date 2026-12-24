@@ -27,6 +27,7 @@
 
 use std::sync::atomic::AtomicBool;
 use rayon::prelude::*;
+#[cfg(not(feature = "sng_ind_atomic"))]
 use enhanced_rayon::prelude::*;
 
 use crate::{DefChar, DefInt};
@@ -128,36 +129,33 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
     // also return pointer to the next head
     let blocks: Vec<_> = heads.par_iter().map(|&cur_head| {
         let buffer_len = block_size * 30;
-        let mut buffer = maybe_uninit_vec![DefChar::default(); buffer_len];
-        let mut i = 0;
+        let mut buffer = Vec::with_capacity(buffer_len);
         let mut pos = cur_head as usize;
         loop {
             let ln = links[pos];
-            buffer[i] = ln.c;
-            i += 1;
-            if i == buffer_len {
+            buffer.push(ln.c);
+            if buffer.len() == buffer_len {
                 panic!("ran out of buffer space in bw decode");
             }
             pos = ln.next as usize;
 
             if pos >= n { break; }
         }
-        let trimmed: Vec<DefChar> = (0..i).map(|j| buffer[j]).collect();
+        let trimmed = buffer.as_slice().to_vec();
         (trimmed, pos % n)
     }).collect();
     t.next("follow pointers");
 
     // location in heads for each head in s
     #[cfg(feature = "sng_ind_atomic")]
-    let mut location_in_heads: Vec<DefAtomInt>
+    let location_in_heads: Vec<DefAtomInt>
         = (0..n).into_par_iter().map(|_| DefAtomInt::default()).collect();
     #[cfg(not(feature = "sng_ind_atomic"))]
     let mut location_in_heads: Vec<DefInt>
         = maybe_uninit_vec![DefInt::default(); n];
 
     let mut pos = start;
-    let mut ordered_blocks: Vec<&Vec<u8>>;
-    let _dummy: Vec<u8> = vec![];
+    let mut ordered_blocks = Vec::with_capacity(heads.len());
     #[cfg(feature = "sng_ind_atomic")]
     {
         let m = heads.len();
@@ -168,10 +166,10 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
 
         // start at first block and follow next pointers
         // putting each into ordered_blocks
-        ordered_blocks = maybe_uninit_vec![&_dummy; m];
-        for i in 0..m {
+        for _ in 0..m {
             let j = location_in_heads[pos].load(ORDER) as usize;
-            (ordered_blocks[i], pos) = (&blocks[j].0, blocks[j].1);
+            ordered_blocks.push(&blocks[j].0);
+            pos = blocks[j].1;
         }
         t.next("order heads");
     }
@@ -186,10 +184,10 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
 
         // start at first block and follow next pointers
         // putting each into ordered_blocks
-        ordered_blocks = maybe_uninit_vec![&_dummy; m];
-        for i in 0..m {
+        for _ in 0..m {
             let j = location_in_heads[pos] as usize;
-            (ordered_blocks[i], pos) = (&blocks[j].0, blocks[j].1);
+            ordered_blocks.push(&blocks[j].0);
+            pos = blocks[j].1;
         }
         t.next("order heads");
     }

@@ -192,15 +192,15 @@ pub fn collect_reduce_few<T, HEQ>(
 
     // partial results for each block
     let block_size = ((n - 1) / num_blocks) + 1;
-    let mut out: Vec<Vec<T>> = maybe_uninit_vec![vec![]; num_blocks];
-    out
-        .par_iter_mut()
-        .enumerate()
-        .for_each(|(i, oi)| {
+    let out: Vec<Vec<T>> = (0..num_blocks)
+        .into_par_iter()
+        .map(|i| {
             let s = i * block_size;
             let e = n.min(s + block_size);
-            seq_collect_reduce(&inp[s..e], helper, num_buckets, oi);
-        });
+            let mut partial = Vec::new();
+            seq_collect_reduce(&inp[s..e], helper, num_buckets, &mut partial);
+            partial
+        }).collect();
 
     // comibine partial results into total result
     *res = (0..num_buckets)
@@ -375,11 +375,11 @@ where
     }
 
     // pack non-empty entries of table into result sequence
-    let mut r: Vec<R> = maybe_uninit_vec![R::default(); count];
-    let mut j = 0usize;
+    let mut r = Vec::with_capacity(count);
     for i in 0..table_size {
-        if flags[i] { r[j] = table[i]; j+=1; }}
-    debug_assert_eq!(j, count);
+        if flags[i] { r.push(table[i]); }
+    }
+    debug_assert_eq!(r.len(), count);
 
     *res = r;
 }

@@ -29,7 +29,6 @@ use std::cmp::{min, max};
 use std::sync::atomic::AtomicU32;
 use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
-use parlay::maybe_uninit_vec;
 use parlay::utilities::write_min;
 use crate::ORDER;
 
@@ -117,8 +116,8 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
         let c_chunk_size = ccs.unwrap_or(granularity);
 
         let mut i_hold = Vec::<usize>::new();
-        let mut idxs = maybe_uninit_vec![0usize; max_round_size];
-        let mut keep = maybe_uninit_vec![false; max_round_size];
+        let mut idxs = Vec::<usize>::with_capacity(max_round_size);
+        let mut keep = Vec::<bool>::with_capacity(max_round_size);
 
         // main loop:
         while number_done < e {
@@ -128,20 +127,29 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
             let size = min(current_round_size, e - number_done);
             total_processed += size;
 
-            // reserve
-            idxs[..size]
+            // Reuse the allocation, initializing only this round's active prefix.
+            idxs.clear();
+            keep.clear();
+            idxs.spare_capacity_mut()[..size]
                 .par_iter_mut()
-                .zip(keep[..size].par_iter_mut())
+                .zip(keep.spare_capacity_mut()[..size].par_iter_mut())
                 .with_gran(r_chunk_size)
                 .enumerate()
                 .for_each(|(i, (ii, ki))| {
-                    *ii = if i < number_keep { i_hold[i] }
+                    let idx = if i < number_keep { i_hold[i] }
                         else { number_done + i };
-                    *ki = reserve(*ii);
+                    ii.write(idx);
+                    ki.write(reserve(idx));
                 });
 
+            // SAFETY: Reserve wrote both slots at every index in 0..size.
+            unsafe {
+                idxs.set_len(size);
+                keep.set_len(size);
+            }
+
             // commit
-            keep[..size]
+            keep
                 .par_iter_mut()
                 .with_gran(c_chunk_size)
                 .enumerate()
@@ -150,11 +158,7 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
                 });
 
             // keep iterations that failed for next round
-            parlay::primitives::pack(
-                &idxs[..size],
-                &keep[..size],
-                &mut i_hold
-            );
+            parlay::primitives::pack(&idxs, &keep, &mut i_hold);
             number_keep = i_hold.len();
             number_done = number_done + size - number_keep;
 
@@ -221,9 +225,9 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
         let c_chunk_size = ccs.unwrap_or(granularity);
 
         let mut i_hold = Vec::<usize>::new();
-        let mut idxs = maybe_uninit_vec![0usize; max_round_size];
-        let mut keep = maybe_uninit_vec![false; max_round_size];
-        let mut state = maybe_uninit_vec![_st; max_round_size];
+        let mut idxs = Vec::<usize>::with_capacity(max_round_size);
+        let mut keep = Vec::<bool>::with_capacity(max_round_size);
+        let mut state = vec![_st; max_round_size];
 
         // main loop:
         while number_done < e {
@@ -233,10 +237,12 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
             let size = min(current_round_size, e - number_done);
             total_processed += size;
 
-            // reserve
+            // Reuse the allocation, initializing only this round's active prefix.
+            idxs.clear();
+            keep.clear();
             (
-                &mut idxs[..size],
-                &mut keep[..size],
+                &mut idxs.spare_capacity_mut()[..size],
+                &mut keep.spare_capacity_mut()[..size],
                 &mut state[..size]
             )
                 .into_par_iter()
@@ -244,14 +250,21 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
                 .enumerate()
                 .for_each(
                     |(i, (ii, ki, si))| {
-                        *ii = if i < number_keep { i_hold[i] }
+                        let idx = if i < number_keep { i_hold[i] }
                             else { number_done + i };
-                        *ki = reserve(*ii, si);
+                        ii.write(idx);
+                        ki.write(reserve(idx, si));
                     });
+
+            // SAFETY: Reserve wrote both slots at every index in 0..size.
+            unsafe {
+                idxs.set_len(size);
+                keep.set_len(size);
+            }
 
             // commit
             (
-                &mut keep[..size],
+                &mut keep[..],
                 &mut state[..size]
             )
                 .into_par_iter()
@@ -264,11 +277,7 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
                     });
 
             // keep iterations that failed for next round
-            parlay::primitives::pack(
-                &idxs[..size],
-                &keep[..size],
-                &mut i_hold
-            );
+            parlay::primitives::pack(&idxs, &keep, &mut i_hold);
             number_keep = i_hold.len();
             number_done = number_done + size - number_keep;
 

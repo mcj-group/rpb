@@ -45,11 +45,11 @@ fn seq_radix_sort_<T: Copy, F: Fn(T) -> DefInt>(
 ) {
     let n = inp.len();
     if n == 0 { return; }
-    let mut counts = [0; MAX_BUCKETS + 1];
     let mut swapped = false;
     let mut bit_offset = 0;
     let mut bits = bits;
     while bits > 0 {
+        let mut counts = [0; MAX_BUCKETS + 1];
         let round_bits = RADIX.min(bits);
         let num_buckets = 1 << round_bits;
         let mask = num_buckets - 1;

@@ -38,7 +38,6 @@ fn radix_step<T: Copy>(
     keys: &[u8],
     counts: &mut [usize]
 ) {
-    counts.iter_mut().for_each(|c| *c=0);
     keys.iter().for_each(|&k| counts[k as usize] += 1);
     let mut s = 0;
     counts.iter_mut().for_each(|c| { s += *c; *c = s; });
@@ -79,13 +78,12 @@ fn to_balanced_tree<T: Copy>(
     to_balanced_tree(inp, out, 2 * root + 2, m + 1, r);
 }
 
-// returns true if all equal
+// No partition is needed when the sampled pivots are equal.
 fn get_buckets<T, F>(
     inp: &[T],
-    buckets: &mut [u8],
     less: F,
     rounds: usize
-) -> bool where
+) -> Option<Vec<u8>> where
     T: Copy + Sync,
     F: Fn(T, T) -> bool + Copy + Sync,
 {
@@ -106,21 +104,21 @@ fn get_buckets<T, F>(
     let pivots: Vec<_> = (0..num_pivots)
         .map(|i| sample_set[over_sample * (i+1)])
         .collect();
-    if !less(inp[pivots[0]], inp[pivots[num_pivots-1]]) { return true; }
+    if !less(inp[pivots[0]], inp[pivots[num_pivots-1]]) { return None; }
 
     let pivot_tree = &mut sample_set;
     to_balanced_tree(&pivots, pivot_tree, 0, 0, num_pivots);
 
-    assert!(n <= buckets.len());
+    let mut buckets = Vec::with_capacity(n);
     for i in 0..n {
         let mut j = 0;
         for _ in 0..rounds {
             j = 1 + 2 * j + (!less(inp[i], inp[pivot_tree[j]])) as usize;
         }
         debug_assert!(j - num_pivots <= u8::MAX as usize);
-        buckets[i] = (j - num_pivots) as u8;
+        buckets.push((j - num_pivots) as u8);
     }
-    false
+    Some(buckets)
 }
 
 fn base_sort<T, F>(
@@ -153,23 +151,19 @@ pub fn bucket_sort_r<T, F>(
 {
     let n = inp.len();
     const BITS: usize = 4;
-    let num_buckets = 1 << BITS;
-    if n < num_buckets * 32 {
+    const NUM_BUCKETS: usize = 1 << BITS;
+    if n < NUM_BUCKETS * 32 {
         base_sort(inp, out, less, stable, inplace);
+    } else if let Some(buckets) = get_buckets(inp, less, BITS) {
+        let mut counts = [0usize; NUM_BUCKETS];
+        radix_step(inp, out, &buckets, &mut counts);
+        out.par_ind_chunks_mut(&counts)
+            .zip(inp.par_ind_chunks_mut(&counts))
+            .for_each(|(o, i)| {
+                bucket_sort_r(o, i, less, stable, !inplace);
+            });
     } else {
-        let mut counts = maybe_uninit_vec![0usize; num_buckets];
-        let mut buckets = maybe_uninit_vec![0u8; n];
-        if get_buckets(inp, &mut buckets, less, BITS) {
-            base_sort(inp, out, less, stable, inplace);
-        } else {
-            radix_step(inp, out, &mut buckets, &mut counts);
-            out
-                .par_ind_chunks_mut(&counts)
-                .zip(inp.par_ind_chunks_mut(&counts))
-                .for_each(|(o, i)| {
-                    bucket_sort_r(o, i, less, stable, !inplace);
-                });
-        }
+        base_sort(inp, out, less, stable, inplace);
     }
 }
 

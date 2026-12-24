@@ -27,7 +27,7 @@ use rayon::prelude::*;
 
 use enhanced_rayon::prelude::*;
 
-use parlay::{Timer, maybe_uninit_vec};
+use parlay::Timer;
 use parlay::primitives::pack_index;
 use crate::{DefChar, DefInt, DefAtomInt, ORDER};
 use crate::range_min::{RangeMin, AtomU32RangeMin};
@@ -70,14 +70,23 @@ pub fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefInt> {
 
     if remain.len() == 0 { return l; }
 
-    // an inverse permutation for SA
-    #[allow(unused_mut)]
-    let mut isa: Vec<DefInt> = maybe_uninit_vec![DefInt::default(); n];
-
-    isa
+    // An inverse permutation must fill every slot. Check explicitly when
+    // indirect iteration is built without its bounds and uniqueness checks.
+    #[cfg(any(not(feature = "sng_ind_safe"), feature = "sng_ind_unsafe", feature = "sng_ind_atomic"))]
+    {
+        let mut seen = vec![false; n];
+        for &index in sa {
+            assert!(!seen[index as usize], "duplicate suffix index");
+            seen[index as usize] = true;
+        }
+    }
+    let mut isa = Vec::<DefInt>::with_capacity(n);
+    isa.spare_capacity_mut()[..n]
         .par_ind_iter_mut(sa)
         .enumerate()
-        .for_each(|(i, isa_i)| *isa_i = i as DefInt);
+        .for_each(|(i, slot)| { slot.write(i as DefInt); });
+    // SAFETY: The n distinct, in-bounds suffix indices cover 0..n.
+    unsafe { isa.set_len(n); }
     t.next("inverse");
 
     // repeatedly double len determining LCP by joining next len chars

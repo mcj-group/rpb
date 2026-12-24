@@ -31,7 +31,7 @@ use enhanced_rayon::prelude::*;
 
 use crate::{DefInt, DefChar, DefAtomInt, ORDER};
 use parlay::internal::sequence_ops::scan_inplace;
-use parlay::{Timer, maybe_uninit_vec};
+use parlay::Timer;
 
 
 #[derive(Clone, Copy)]
@@ -89,14 +89,24 @@ fn split_segment(
     }
 }
 
+fn initial_segments(names: &[DefInt]) -> Vec<Seg> {
+    (0..names.len()).into_par_iter().map(|i| {
+        let end = i + 1;
+        if end == names.len() || names[end] == end as DefInt {
+            Seg { s: names[i], l: end as DefInt - names[i] }
+        } else {
+            Seg { s: 0, l: 0 }
+        }
+    }).collect()
+}
+
 #[allow(dead_code)]
 fn split_segment_top(
-    seg_out: &mut [Seg],
     ranks: &mut [DefInt],
     cs: &[u128]
-) -> Vec<(DefInt, DefInt)>
+) -> (Vec<Seg>, Vec<(DefInt, DefInt)>)
 {
-    let n = seg_out.len();
+    let n = cs.len();
     let mask: u128 = (1 << 32) - 1;
 
     // mark start of each segment with equal keys
@@ -119,18 +129,7 @@ fn split_segment_top(
             (0, (*c & mask) as DefInt)
         }).collect();
 
-    // get starts and lengths of new segments
-    seg_out[..n-1]
-        .par_iter_mut()
-        .zip((1..n).into_par_iter())
-        .for_each(|(s, i)| {
-        if names[i] == i as DefInt {
-            *s = Seg { s: names[i-1], l: i as DefInt - names[i-1] }
-        } else { *s = Seg { s: 0, l: 0 } };
-    });
-    seg_out[n-1] = Seg { s: names[n-1], l: n as DefInt - names[n-1] };
-
-    c
+    (initial_segments(&names), c)
 }
 
 // Assign dense ranks starting at 1. Zero is reserved for the end of a suffix.
@@ -210,8 +209,7 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
     t.next("sort");
 
     // identify segments of equal values
-    let mut seg_outs = maybe_uninit_vec![Seg { s: 0, l: 0 }; n];
-    let mut c = split_segment_top(&mut seg_outs, ranks, &cl);
+    let (mut seg_outs, mut c) = split_segment_top(ranks, &cl);
     drop(cl);
     t.next("split top");
 
@@ -234,19 +232,15 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
         if n_segs == 0 { break; }
         t.next("filter and scan");
 
-        let mut offsets: Vec<DefInt> = maybe_uninit_vec![DefInt::default(); n_segs];
+        let mut offsets: Vec<DefInt>;
 
         #[cfg(feature = "rng_ind_safe")]
         {
-            c
-                .par_ind_chunks_mut_by(
-                    |i| segs[i].s as usize,
-                    n_segs
-                ).zip(offsets.par_iter_mut())
+            offsets = c
+                .par_ind_chunks_mut_by(|i| segs[i].s as usize, n_segs)
                 .enumerate()
-                .for_each(|(i, (ci, o))| {
+                .map(|(i, ci)| {
                     let l = segs[i].l;
-                    *o = l;
                     let ci = &mut ci[..l as usize];
                     ci
                         .par_iter_mut()
@@ -256,25 +250,21 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
                             c.0 = if o >= n { 0 } else { ranks[o] };
                         });
 
-                        ci.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                });
+                    ci.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                    l
+                }).collect();
         }
         #[cfg(not(feature = "rng_ind_safe"))]
         {
-            (0..n_segs)
+            offsets = (0..n_segs)
                 .into_par_iter()
-                .for_each(|i| {
+                .map(|i| {
                     let start = segs[i].s as usize;
                     let l = segs[i].l as usize;
                     let ci = unsafe { from_raw_parts_mut(
                         (c.as_ptr() as *mut (DefInt, DefInt)).add(start),
                         l
                     )};
-                    unsafe {
-                        (offsets.as_ptr() as *mut DefInt)
-                        .add(i)
-                        .write(l as DefInt);
-                    }
 
                     // grab rank from offset locations ahead
                     ci
@@ -286,7 +276,8 @@ pub fn suffix_array(ss: &[DefChar], ranks: &mut [DefInt]) {
                         });
 
                     ci.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                });
+                    l as DefInt
+                }).collect();
         }
         t.next("sort");
 
@@ -396,12 +387,11 @@ fn atomic_split_segment(
 
 #[allow(dead_code)]
 fn atomic_split_segment_top(
-    seg_out: &mut [Seg],
     ranks: &[DefAtomInt],
     cs: &[u128]
-) -> Vec<(DefInt, DefInt)>
+) -> (Vec<Seg>, Vec<(DefInt, DefInt)>)
 {
-    let n = seg_out.len();
+    let n = cs.len();
     let mask: u128 = (1 << 32) - 1;
 
     // mark start of each segment with equal keys
@@ -423,18 +413,7 @@ fn atomic_split_segment_top(
             (0, (c & mask) as DefInt)
         }).collect();
 
-    // get starts and lengths of new segments
-    seg_out[..n-1]
-        .par_iter_mut()
-        .zip((1..n).into_par_iter())
-        .for_each(|(s, i)| {
-        if names[i] == i as DefInt {
-            *s = Seg { s: names[i-1], l: i as DefInt - names[i-1] }
-        } else { *s = Seg { s: 0, l: 0 } };
-    });
-    seg_out[n-1] = Seg { s: names[n-1], l: n as DefInt - names[n-1] };
-
-    c
+    (initial_segments(&names), c)
 }
 
 #[allow(dead_code)]
@@ -478,8 +457,7 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
     t.next("sort");
 
     // identify segments of equal values
-    let mut seg_outs = maybe_uninit_vec![Seg { s: 0, l: 0 }; n];
-    let mut c = atomic_split_segment_top(&mut seg_outs, ranks, &cl);
+    let (mut seg_outs, mut c) = atomic_split_segment_top(ranks, &cl);
     drop(cl);
     t.next("split top");
 
@@ -502,19 +480,15 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
         if n_segs == 0 { break; }
         t.next("filter and scan");
 
-        let mut offsets: Vec<DefInt> = maybe_uninit_vec![DefInt::default(); n_segs];
+        let mut offsets: Vec<DefInt>;
 
         #[cfg(feature = "rng_ind_safe")]
         {
-            c
-                .par_ind_chunks_mut_by(
-                    |i| segs[i].s as usize,
-                    n_segs
-                ).zip(offsets.par_iter_mut())
+            offsets = c
+                .par_ind_chunks_mut_by(|i| segs[i].s as usize, n_segs)
                 .enumerate()
-                .for_each(|(i, (ci, o))| {
+                .map(|(i, ci)| {
                     let l = segs[i].l;
-                    *o = l;
                     let ci = &mut ci[..l as usize];
                     ci
                         .par_iter_mut()
@@ -524,25 +498,21 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
                             c.0 = if o >= n { 0 } else { ranks[o].load(ORDER) };
                         });
 
-                        ci.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                });
+                    ci.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                    l
+                }).collect();
         }
         #[cfg(not(feature = "rng_ind_safe"))]
         {
-            (0..n_segs)
+            offsets = (0..n_segs)
                 .into_par_iter()
-                .for_each(|i| {
+                .map(|i| {
                     let start = segs[i].s as usize;
                     let l = segs[i].l as usize;
                     let ci = unsafe { from_raw_parts_mut(
                         (c.as_ptr() as *mut (DefInt, DefInt)).add(start),
                         l
                     )};
-                    unsafe {
-                        (offsets.as_ptr() as *mut DefInt)
-                        .add(i)
-                        .write(l as DefInt);
-                    }
 
                     // grab rank from offset locations ahead
                     ci
@@ -554,7 +524,8 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
                         });
 
                     ci.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                });
+                    l as DefInt
+                }).collect();
         }
         t.next("sort");
 

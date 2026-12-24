@@ -35,39 +35,19 @@ use crate::internal::sequence_ops::scan_inplace;
 const SEQ_THRESHOLD: usize = 8192;
 
 
-fn seq_count_<T: Copy, F: ToPrimitive>(
-    inp: &[T],
-    keys: &[F],
-    counts: &mut [DefInt],
-    num_buckets: usize
-) {
-    let n = inp.len();
-    // local counts to avoid false sharing
-    let mut lcnt = vec![0; num_buckets];
-    keys[..n]
-        .iter()
-        .for_each(|k| {
-            let k = k.to_usize().unwrap();
-            debug_assert!(k < num_buckets);
-            lcnt[k] += 1;
-        });
-    counts[..num_buckets]
-        .iter_mut()
-        .zip(lcnt.iter())
-        .for_each(|(a, b)| *a = *b);
+// Accumulate into a zeroed row.
+fn seq_count_<F: ToPrimitive>(keys: &[F], counts: &mut [DefInt]) {
+    for key in keys {
+        counts[key.to_usize().unwrap()] += 1;
+    }
 }
 
 fn seq_write_<T: Copy, F: ToPrimitive>(
     inp: &[T],
     keys: &[F],
     offsets: &[usize],
-    num_buckets: usize,
 ) {
-    let mut local_offsets = maybe_uninit_vec![0; num_buckets];
-    local_offsets
-        .iter_mut()
-        .zip(offsets.iter())
-        .for_each(|(a, b)| *a = *b);
+    let mut local_offsets = offsets.to_vec();
     inp
         .iter()
         .zip(keys.iter())
@@ -101,6 +81,7 @@ fn seq_write_down_<T: Copy, F: ToPrimitive>(
         });
 }
 
+// The caller supplies zeroed counts for this pass.
 pub(crate) fn seq_count_sort_<T: Copy, F: ToPrimitive>(
     inp: &[T],
     out: &mut [T],
@@ -108,7 +89,7 @@ pub(crate) fn seq_count_sort_<T: Copy, F: ToPrimitive>(
     counts: &mut [DefInt],
     num_buckets: usize
 ) {
-    seq_count_(inp, keys, counts, num_buckets);
+    seq_count_(&keys[..inp.len()], &mut counts[..num_buckets]);
 
     // generate offsets
     let mut s = 0;
@@ -130,7 +111,7 @@ pub fn seq_count_sort<T: Copy, F: ToPrimitive>(
     num_buckets: usize
 ) -> Vec<DefInt>
 {
-    let mut counts = maybe_uninit_vec![0; num_buckets+1];
+    let mut counts = vec![0; num_buckets + 1];
     seq_count_sort_(inp, out, keys, &mut counts, num_buckets);
     counts[num_buckets] = inp.len() as DefInt;
     return counts;
@@ -156,32 +137,35 @@ fn count_sort_helper<T, F>(
         return (seq_count_sort(inp, out, keys, num_buckets), false);
     }
 
-    let block_size = ((n - 1) / num_blocks) + 1;
-    let m = num_blocks * num_buckets;
+    let block_size = n.div_ceil(num_blocks);
+    // Rounding up block_size can leave fewer chunks than requested.
+    let num_blocks = n.div_ceil(block_size);
+    let m = num_blocks.checked_mul(num_buckets).unwrap();
+    let mut counts = Vec::<DefInt>::with_capacity(m);
 
-    let mut counts = maybe_uninit_vec![0; m];
-
-    counts
+    counts.spare_capacity_mut()[..m]
         .par_chunks_mut(num_buckets)
-        .zip(inp.par_chunks(block_size))
-        .zip(keys.par_chunks(block_size))
-        .for_each(|((cnt_chunk, inp_chunk), keys_chunk)| {
-            seq_count_(inp_chunk, keys_chunk, cnt_chunk, num_buckets);
-        });
-
-    // aggregate blocks counts and calculate offsets
-    let mut bucket_offsets = maybe_uninit_vec![0; num_buckets + 1];
-    bucket_offsets[..num_buckets]
-        .par_iter_mut()
-        .enumerate()
-        .for_each(
-            |(i, dst)| {
-                let mut v = 0;
-                for j in 0..num_blocks {v += counts[j * num_buckets + i];}
-                *dst = v;
+        .zip(keys[..n].par_chunks(block_size))
+        .for_each(|(row, keys_chunk)| {
+            // Count locally to avoid false sharing between adjacent rows.
+            let mut local = vec![0; num_buckets];
+            seq_count_(keys_chunk, &mut local);
+            for (slot, count) in row.iter_mut().zip(local) {
+                slot.write(count);
             }
-        );
-    bucket_offsets[num_buckets] = 0;
+        });
+    // SAFETY: Each key chunk initialized one full, disjoint row.
+    unsafe { counts.set_len(m); }
+
+    // Aggregate block counts, including a trailing zero for the scan.
+    let mut bucket_offsets: Vec<DefInt> = (0..num_buckets + 1)
+        .into_par_iter()
+        .map(|i| {
+            if i == num_buckets { return 0; }
+            let mut v = 0;
+            for j in 0..num_blocks { v += counts[j * num_buckets + i]; }
+            v
+        }).collect();
 
     // scan (prefix sum) on offsets array
     let _t = scan_inplace(&mut bucket_offsets, false, |a, b| a + b);
@@ -211,7 +195,7 @@ fn count_sort_helper<T, F>(
         .zip(keys.par_chunks(block_size))
         .zip(dest_offsets.par_chunks(num_buckets))
         .for_each(|((inp_chunk, keys_chunk), dest_chunk)| {
-            seq_write_(inp_chunk, keys_chunk, dest_chunk, num_buckets);
+            seq_write_(inp_chunk, keys_chunk, dest_chunk);
         });
 
     return (bucket_offsets, false);
