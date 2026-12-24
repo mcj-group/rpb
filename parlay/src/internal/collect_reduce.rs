@@ -242,19 +242,21 @@ pub fn collect_reduce<T, HEQ>(
 
     let gb = GetBucket::new(inp, bits, helper);
 
-    let mut b: Vec<T> = maybe_uninit_vec![T::default(); n];
-    let mut tmp: Vec<T> = maybe_uninit_vec![T::default(); n];
+    let mut b = Vec::<T>::with_capacity(n);
+    let mut tmp = Vec::<T>::with_capacity(n);
 
     // first partition into blocks based on hash using a counting sort
     let get_key = |a: T| { gb.op(&a) as DefInt };
     let block_offsets = integer_sort_(
         inp,
-        &mut b,
-        &mut tmp,
+        &mut b.spare_capacity_mut()[..n],
+        &mut tmp.spare_capacity_mut()[..n],
         &get_key,
         bits,
         num_blocks
     );
+    // SAFETY: The out-of-place sort initialized b. Scratch may be untouched.
+    unsafe { b.set_len(n); }
     t.next("sort");
 
     // results
@@ -412,13 +414,17 @@ pub fn collect_reduce_sparse<T, R, HEQ>(
 
     let gb = GetBucket::new(inp, bits, helper);
 
-    let mut b: Vec<T> = maybe_uninit_vec![T::default(); n];
+    let mut b = Vec::<T>::with_capacity(n);
     #[allow(unused_mut)]
     let keys: Vec<usize> = (0..n)
         .into_par_iter()
         .map(|i| gb.op(&inp[i]))
         .collect();
-    let (bucket_offsets, _) = count_sort(inp, &mut b, &keys, num_buckets, 1.0);
+    let (bucket_offsets, skipped) = count_sort(
+        inp, &mut b.spare_capacity_mut()[..n], &keys, num_buckets, 1.0);
+    assert!(!skipped);
+    // SAFETY: The completed scatter initialized all n partition entries.
+    unsafe { b.set_len(n); }
     t.next("integer sort");
 
     let heavy_cutoff = gb.heavy_hitters;

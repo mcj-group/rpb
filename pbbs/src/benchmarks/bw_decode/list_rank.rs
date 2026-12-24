@@ -53,8 +53,11 @@ fn bw_decode_(s: &[DefChar]) -> Vec<DefChar> {
         .collect();
     t.next("making lnks");
 
-    let mut links: Vec<Link> = maybe_uninit_vec![Link{next: 0, c: 0}; n];
-    count_sort(&lnks, &mut links, s, 256, 1.0);
+    let mut links = Vec::<Link>::with_capacity(n);
+    let (_, skipped) = count_sort(&lnks, &mut links.spare_capacity_mut()[..n], s, 256, 1.0);
+    assert!(!skipped);
+    // SAFETY: The completed scatter initialized all n links.
+    unsafe { links.set_len(n); }
     t.next("count sort");
 
     // break lists into blocks

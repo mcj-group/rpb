@@ -1,4 +1,4 @@
-use std::mem::size_of;
+use std::mem::{size_of, MaybeUninit};
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -28,7 +28,7 @@ use std::mem::size_of;
 use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
 
-use crate::{DefInt, maybe_uninit_vec};
+use crate::DefInt;
 use crate::utilities::log2_up;
 use crate::internal::counting_sort::{count_sort, seq_count_sort_};
 
@@ -36,9 +36,12 @@ const RADIX: usize = 8;
 const MAX_BUCKETS: usize = 1 << RADIX;
 
 
-fn seq_radix_sort_<T: Copy, F: Fn(T) -> DefInt>(
-    inp: &mut [T],
-    out: &mut [T],
+/// # Safety
+/// The slices must have equal lengths that fit in DefInt, and all slots
+/// in `inp` must be initialized on entry.
+unsafe fn seq_radix_sort_<T: Copy, F: Fn(T) -> DefInt>(
+    inp: &mut [MaybeUninit<T>],
+    out: &mut [MaybeUninit<T>],
     g: &F,
     bits: usize,
     inplace: bool
@@ -54,18 +57,18 @@ fn seq_radix_sort_<T: Copy, F: Fn(T) -> DefInt>(
         let num_buckets = 1 << round_bits;
         let mask = num_buckets - 1;
 
-        if swapped {
-            let keys: Vec<_> = (0..n)
-                .map(|i| (g(out[i]) >> bit_offset) & mask)
-                .collect();
-            seq_count_sort_(out, inp, &keys, &mut counts, num_buckets as usize);
-        }
-        else {
-            let keys: Vec<_> = (0..n)
-                .map(|i| (g(inp[i]) >> bit_offset) & mask)
-                .collect();
-            seq_count_sort_(inp, out, &keys, &mut counts, num_buckets as usize);
-        }
+        let (src, dst) = if swapped {
+            (&*out, &mut *inp)
+        } else {
+            (&*inp, &mut *out)
+        };
+        // SAFETY: The caller initialized the first input. Each completed
+        // digit pass initializes the entire source of the next pass.
+        let src = unsafe { src.assume_init_ref() };
+        let keys: Vec<_> = src.iter()
+            .map(|&x| (g(x) >> bit_offset) & mask)
+            .collect();
+        seq_count_sort_(src, dst, &keys, &mut counts, num_buckets as usize);
 
         bits = bits - round_bits;
         bit_offset = bit_offset + round_bits;
@@ -79,25 +82,30 @@ fn seq_radix_sort_<T: Copy, F: Fn(T) -> DefInt>(
 
 pub fn seq_radix_sort<T: Copy, F: Fn(T) -> DefInt>(
     inp: &[T],
-    out: &mut [T],
-    tmp: &mut [T],
+    out: &mut [MaybeUninit<T>],
+    tmp: &mut [MaybeUninit<T>],
     g: &F,
     key_bits: usize
 ) {
-    let odd = ((key_bits - 1) / RADIX) & 1 == 1;
-    if odd {
-        if tmp.as_ptr() != inp.as_ptr() { tmp.copy_from_slice(inp); }
-        seq_radix_sort_(tmp, out, g, key_bits, false)
-    } else {
-        if out.as_ptr() != inp.as_ptr() { out.copy_from_slice(inp); }
-        seq_radix_sort_(out, tmp, g, key_bits, true)
-    }
+    assert_eq!(inp.len(), out.len());
+    assert_eq!(inp.len(), tmp.len());
+    assert!(inp.len() <= DefInt::MAX as usize);
+    // Start in the buffer that puts the last pass in out.
+    let inplace = key_bits.div_ceil(RADIX) % 2 == 0;
+    let (src, dst) = if inplace { (out, tmp) } else { (tmp, out) };
+    src.write_copy_of_slice(inp);
+    // SAFETY: The copy above initialized every slot in src.
+    unsafe { seq_radix_sort_(src, dst, g, key_bits, inplace); }
 }
 
-fn integer_sort_r<const IN_PLACE: bool, T, F>(
+/// # Safety
+/// The slices must have equal lengths that fit in DefInt.
+/// With no original input, `tmp` must contain the previous scatter's output.
+/// On return the sorted range is in `tmp` if IN_PLACE and in `out` otherwise.
+unsafe fn integer_sort_r<const IN_PLACE: bool, T, F>(
     original: Option<&[T]>,
-    out: &mut [T],
-    tmp: &mut [T],
+    out: &mut [MaybeUninit<T>],
+    tmp: &mut [MaybeUninit<T>],
     g: &F,
     key_bits: usize,
     num_buckets: usize,
@@ -107,7 +115,11 @@ fn integer_sort_r<const IN_PLACE: bool, T, F>(
     T: Copy + Send + Sync,
 {
     debug_assert!(!IN_PLACE || original.is_none());
-    let inp = original.unwrap_or(tmp);
+    let inp = match original {
+        Some(src) => src,
+        // SAFETY: Only recursive calls read tmp, after a completed scatter.
+        None => unsafe { tmp.assume_init_ref() },
+    };
     let n = inp.len();
     let cache_per_thread = 1000000usize;
     let sz = 2 * size_of::<T>() * n / cache_per_thread;
@@ -117,7 +129,7 @@ fn integer_sort_r<const IN_PLACE: bool, T, F>(
     let return_offsets = num_buckets > 0;
 
     if key_bits == 0 {
-        if !IN_PLACE { out.copy_from_slice(inp); }
+        if !IN_PLACE { out.write_copy_of_slice(inp); }
         if !return_offsets { return vec![]; }
         let mut offsets = vec![n as DefInt; num_buckets + 1];
         offsets[0] = 0;
@@ -128,7 +140,8 @@ fn integer_sort_r<const IN_PLACE: bool, T, F>(
         if let Some(src) = original {
             seq_radix_sort(src, out, tmp, g, key_bits);
         } else {
-            seq_radix_sort_(tmp, out, g, key_bits, IN_PLACE);
+            // SAFETY: With no original input, tmp is initialized on entry.
+            unsafe { seq_radix_sort_(tmp, out, g, key_bits, IN_PLACE); }
         }
         return vec![];
     }
@@ -142,7 +155,9 @@ fn integer_sort_r<const IN_PLACE: bool, T, F>(
         let num_bkts = if num_buckets == 0 {1 << key_bits} else {num_buckets};
 
         let (offsets, one_bucket) = count_sort(inp, out, &get_bits, num_bkts, parallelism);
-        if IN_PLACE && !one_bucket {
+        if one_bucket {
+            if !IN_PLACE { out.write_copy_of_slice(inp); }
+        } else if IN_PLACE {
             tmp.copy_from_slice(out);
         }
 
@@ -164,8 +179,10 @@ fn integer_sort_r<const IN_PLACE: bool, T, F>(
 
         // A skipped scatter leaves both buffer roles unchanged.
         if one_bucket {
-            return integer_sort_r::<IN_PLACE, _, _>(
-                original, out, tmp, g, shift_bits, 0, parallelism);
+            // SAFETY: The same input remains initialized.
+            return unsafe {
+                integer_sort_r::<IN_PLACE, _, _>(original, out, tmp, g, shift_bits, 0, parallelism)
+            };
         }
 
         let mut inner_offsets =
@@ -195,10 +212,13 @@ fn integer_sort_r<const IN_PLACE: bool, T, F>(
                 // The scatter exchanged the buffers, so flip the child's destination.
                 let share = parallelism * oc.len() as f32 / (n + 1) as f32;
                 let buckets = if return_offsets { ioc.len() } else { 0 };
-                let r = if IN_PLACE {
-                    integer_sort_r::<false, _, _>(None, tc, oc, g, shift_bits, buckets, share)
-                } else {
-                    integer_sort_r::<true, _, _>(None, tc, oc, g, shift_bits, buckets, share)
+                // SAFETY: The scatter initialized all of out, including oc.
+                let r = unsafe {
+                    if IN_PLACE {
+                        integer_sort_r::<false, _, _>(None, tc, oc, g, shift_bits, buckets, share)
+                    } else {
+                        integer_sort_r::<true, _, _>(None, tc, oc, g, shift_bits, buckets, share)
+                    }
                 };
 
                 if return_offsets {
@@ -212,10 +232,11 @@ fn integer_sort_r<const IN_PLACE: bool, T, F>(
     }
 }
 
+/// Initializes all of `out`. Scratch in `tmp` may remain uninitialized.
 pub fn integer_sort_<T, F>(
     inp: &[T],
-    out: &mut [T],
-    tmp: &mut [T],
+    out: &mut [MaybeUninit<T>],
+    tmp: &mut [MaybeUninit<T>],
     get_key: &F,
     mut bits: usize,
     num_buckets: usize
@@ -223,6 +244,9 @@ pub fn integer_sort_<T, F>(
     F: Fn(T) -> DefInt + Sync + Send,
     T: Copy + Send + Sync,
 {
+    assert_eq!(inp.len(), out.len());
+    assert_eq!(inp.len(), tmp.len());
+    assert!(inp.len() <= DefInt::MAX as usize);
     if inp.is_empty() {
         return if num_buckets == 0 { vec![] } else { vec![0; num_buckets + 1] };
     }
@@ -236,7 +260,8 @@ pub fn integer_sort_<T, F>(
             + 1
             );
     }
-    integer_sort_r::<false, _, _>(Some(inp), out, tmp, get_key, bits, num_buckets, 1.0)
+    // SAFETY: The root reads inp, so neither working buffer needs initial values.
+    unsafe { integer_sort_r::<false, _, _>(Some(inp), out, tmp, get_key, bits, num_buckets, 1.0) }
 }
 
 pub fn integer_sort<T, F>(
@@ -248,11 +273,17 @@ pub fn integer_sort<T, F>(
     F: Fn(T) -> DefInt + Sync + Send,
     T: Copy + Send + Sync,
 {
-    if inp.len() == 0 {
-        *out = vec![];
-    } else {
-        let mut tmp = maybe_uninit_vec![inp[0]; inp.len()];
-        *out = maybe_uninit_vec![inp[0]; inp.len()];
-        integer_sort_(inp, out, &mut tmp, get_key, bits, 0);
-    }
+    let n = inp.len();
+    let mut tmp = Vec::<T>::with_capacity(n);
+    *out = Vec::with_capacity(n);
+    integer_sort_(
+        inp,
+        &mut out.spare_capacity_mut()[..n],
+        &mut tmp.spare_capacity_mut()[..n],
+        get_key,
+        bits,
+        0,
+    );
+    // SAFETY: The out-of-place sort initialized all n output slots.
+    unsafe { out.set_len(n); }
 }

@@ -1,4 +1,4 @@
-use std::mem::size_of;
+use std::mem::{size_of, MaybeUninit};
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -34,6 +34,24 @@ use crate::internal::sequence_ops::scan_inplace;
 
 const SEQ_THRESHOLD: usize = 8192;
 
+// The raw scatter relies on a key converting to the same index during
+// counting and writing. An arbitrary ToPrimitive implementation can change.
+mod key {
+    pub trait BucketKey: num_traits::ToPrimitive + Sync {}
+    impl BucketKey for u8 {}
+    impl BucketKey for u16 {}
+    impl BucketKey for u32 {}
+    impl BucketKey for u64 {}
+    impl BucketKey for u128 {}
+    impl BucketKey for usize {}
+    impl BucketKey for i8 {}
+    impl BucketKey for i16 {}
+    impl BucketKey for i32 {}
+    impl BucketKey for i64 {}
+    impl BucketKey for i128 {}
+    impl BucketKey for isize {}
+}
+
 
 // Accumulate into a zeroed row.
 fn seq_count_<F: ToPrimitive>(keys: &[F], counts: &mut [DefInt]) {
@@ -42,7 +60,10 @@ fn seq_count_<F: ToPrimitive>(keys: &[F], counts: &mut [DefInt]) {
     }
 }
 
-fn seq_write_<T: Copy, F: ToPrimitive>(
+/// # Safety
+/// Each offset must start an exclusive writable range large enough for
+/// this block's occurrences of the corresponding key.
+unsafe fn seq_write_<T: Copy, F: key::BucketKey>(
     inp: &[T],
     keys: &[F],
     offsets: &[usize],
@@ -53,17 +74,15 @@ fn seq_write_<T: Copy, F: ToPrimitive>(
         .zip(keys.iter())
         .for_each(|(i, k)| {
             let k = k.to_usize().unwrap();
-            // reading a raw_pointer
-            unsafe {
-                *(local_offsets[k] as *mut T) = *i;
-            }
+            // SAFETY: Advance once per occurrence in the reserved range.
+            unsafe { (local_offsets[k] as *mut T).write(*i); }
             local_offsets[k] += size_of::<T>();
         });
 }
 
 fn seq_write_down_<T: Copy, F: ToPrimitive>(
     inp: &[T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     keys: &[F],
     offsets: &mut [DefInt]
 ) {
@@ -77,14 +96,14 @@ fn seq_write_down_<T: Copy, F: ToPrimitive>(
         .for_each(|(i, k)| {
             let k = k.to_usize().unwrap();
             offsets[k] -= 1;
-            out[offsets[k] as usize] = *i;
+            out[offsets[k] as usize].write(*i);
         });
 }
 
 // The caller supplies zeroed counts for this pass.
 pub(crate) fn seq_count_sort_<T: Copy, F: ToPrimitive>(
     inp: &[T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     keys: &[F],
     counts: &mut [DefInt],
     num_buckets: usize
@@ -106,11 +125,14 @@ pub(crate) fn seq_count_sort_<T: Copy, F: ToPrimitive>(
 
 pub fn seq_count_sort<T: Copy, F: ToPrimitive>(
     inp: &[T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     keys: &[F],
     num_buckets: usize
 ) -> Vec<DefInt>
 {
+    assert_eq!(inp.len(), out.len());
+    assert_eq!(inp.len(), keys.len());
+    assert!(inp.len() <= DefInt::MAX as usize);
     let mut counts = vec![0; num_buckets + 1];
     seq_count_sort_(inp, out, keys, &mut counts, num_buckets);
     counts[num_buckets] = inp.len() as DefInt;
@@ -119,13 +141,13 @@ pub fn seq_count_sort<T: Copy, F: ToPrimitive>(
 
 fn count_sort_helper<T, F>(
     inp: &[T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     keys: &[F],
     num_buckets: usize,
     _parallelism: f32
 ) -> (Vec<DefInt>, bool) where
     T: Copy + Send + Sync,
-    F: ToPrimitive + Sync,
+    F: key::BucketKey,
 {
     let n = inp.len();
     if n == 0 { return (vec![], false); }
@@ -197,24 +219,28 @@ fn count_sort_helper<T, F>(
         .zip(keys.par_chunks(block_size))
         .zip(dest_offsets.par_chunks(num_buckets))
         .for_each(|((inp_chunk, keys_chunk), dest_chunk)| {
-            seq_write_(inp_chunk, keys_chunk, dest_chunk);
+            // SAFETY: Prefix sums reserve a disjoint range for every
+            // (block, bucket) pair using exactly these keys.
+            unsafe { seq_write_(inp_chunk, keys_chunk, dest_chunk); }
         });
 
     return (bucket_offsets, false);
 }
 
+/// Sort by primitive integer keys and return the bucket offsets and skip flag.
+/// A completed scatter initializes every slot in `out`.
 pub fn count_sort<T, F>(
     inp: &[T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     keys: &[F],
     num_buckets: usize,
     parallelism: f32
 ) -> (Vec<DefInt>, bool) where
     T: Copy + Send + Sync,
-    F: ToPrimitive + Sync,
+    F: key::BucketKey,
 {
-    let n = inp.len();
-    debug_assert_eq!(n, out.len());
-    debug_assert_eq!(n, keys.len());
+    assert_eq!(inp.len(), out.len());
+    assert_eq!(inp.len(), keys.len());
+    assert!(inp.len() <= DefInt::MAX as usize);
     count_sort_helper(inp, out, keys, num_buckets, parallelism)
 }
