@@ -103,6 +103,10 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
     {
         // initialization:
         let (s, e) = (self.start, self.end);
+        // u32::MAX is the unreserved sentinel, so all IDs must be smaller.
+        if e > u32::MAX as usize {
+            return Err("speculative range exceeds 32-bit IDs".to_string());
+        }
         let max_tries = 100 + 200 * granularity;
         let max_round_size = (e - s) / granularity + 1;
         let mut current_round_size = (max_round_size / 4).max(1);
@@ -115,8 +119,8 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
         let r_chunk_size = rcs.unwrap_or(granularity);
         let c_chunk_size = ccs.unwrap_or(granularity);
 
-        let mut i_hold = Vec::<usize>::new();
-        let mut idxs = Vec::<usize>::with_capacity(max_round_size);
+        let mut i_hold = Vec::<u32>::new();
+        let mut idxs = Vec::<u32>::with_capacity(max_round_size);
         let mut keep = Vec::<bool>::with_capacity(max_round_size);
 
         // main loop:
@@ -137,9 +141,9 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
                 .enumerate()
                 .for_each(|(i, (ii, ki))| {
                     let idx = if i < number_keep { i_hold[i] }
-                        else { number_done + i };
+                        else { (number_done + i) as u32 };
                     ii.write(idx);
-                    ki.write(reserve(idx));
+                    ki.write(reserve(idx as usize));
                 });
 
             // SAFETY: Reserve wrote both slots at every index in 0..size.
@@ -154,7 +158,7 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
                 .with_gran(c_chunk_size)
                 .enumerate()
                 .for_each(|(i, ki)| {
-                    if *ki { *ki = !commit(idxs[i]); }
+                    if *ki { *ki = !commit(idxs[i] as usize); }
                 });
 
             // keep iterations that failed for next round
@@ -212,6 +216,10 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
     {
         // initialization:
         let (s, e) = (self.start, self.end);
+        // u32::MAX is the unreserved sentinel, so all IDs must be smaller.
+        if e > u32::MAX as usize {
+            return Err("speculative range exceeds 32-bit IDs".to_string());
+        }
         let max_tries = 100 + 200 * granularity;
         let max_round_size = (e-s) / granularity + 1;
         let mut current_round_size = (max_round_size / 4).max(1);
@@ -224,8 +232,8 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
         let r_chunk_size = rcs.unwrap_or(granularity);
         let c_chunk_size = ccs.unwrap_or(granularity);
 
-        let mut i_hold = Vec::<usize>::new();
-        let mut idxs = Vec::<usize>::with_capacity(max_round_size);
+        let mut i_hold = Vec::<u32>::new();
+        let mut idxs = Vec::<u32>::with_capacity(max_round_size);
         let mut keep = Vec::<bool>::with_capacity(max_round_size);
         let mut state = vec![_st; max_round_size];
 
@@ -251,9 +259,9 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
                 .for_each(
                     |(i, (ii, ki, si))| {
                         let idx = if i < number_keep { i_hold[i] }
-                            else { number_done + i };
+                            else { (number_done + i) as u32 };
                         ii.write(idx);
-                        ki.write(reserve(idx, si));
+                        ki.write(reserve(idx as usize, si));
                     });
 
             // SAFETY: Reserve wrote both slots at every index in 0..size.
@@ -273,7 +281,7 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
                 .enumerate()
                 .for_each(
                     |(i, (ki, si))| {
-                        if *ki { *ki = !commit(idxs[i], si); }
+                        if *ki { *ki = !commit(idxs[i] as usize, si); }
                     });
 
             // keep iterations that failed for next round
