@@ -31,7 +31,7 @@ use parlay::hash_table::*;
 use parlay::utilities::hash64;
 use parlay::make_mut;
 use crate::time_loop::diagnostics::{progress, PhaseTimer};
-use parlay::primitives::{pack, nc_pack, pack_index};
+use parlay::primitives::{pack, pack_index};
 use crate::common::topology::*;
 use crate::common::geometry::*;
 use crate::common::atomics::{write_max_i32, atomic_cas};
@@ -43,6 +43,15 @@ type Tri<'a> = Triangle<'a>;
 type Vtx<'a> = Vertex<'a>;
 type Spx<'a> = SimpleX<'a>;
 
+
+// Like C++'s vertex_t*, queue entries can be copied during retry packing.
+#[derive(Clone, Copy)]
+struct VertexPtr<'a>(*mut Vtx<'a>);
+
+// SAFETY: Moving or sharing the handle only copies a pointer. Dereferencing
+// it requires a live vertex and exclusive access in the current phase.
+unsafe impl Send for VertexPtr<'_> {}
+unsafe impl Sync for VertexPtr<'_> {}
 
 struct Qs<'a> {
     vertex_q: Vec<usize>,
@@ -281,8 +290,11 @@ fn add_cavity<'a>(
 // Insert a set of vertices to refine the mesh
 // TT is an initially empty table used to store all the bad
 // triangles that are created when inserting vertices
-fn add_refining_vertices<'a>(
-    vs: &mut [&mut Vtx<'a>],
+/// # Safety
+/// Each entry must point to a distinct pending vertex that stays allocated
+/// throughout refinement. Only this batch may access those pending vertices.
+unsafe fn add_refining_vertices<'a>(
+    vs: &mut [VertexPtr<'a>],
     tt: &TriangleTable<'a>,
     vq: &mut VertexQs<'a>
 ) -> usize {
@@ -314,7 +326,10 @@ fn add_refining_vertices<'a>(
         )
             .into_par_iter()
             .for_each(|(fj, vj, tj, vqj)| {
-                *fj = find_and_reserve_cavity(vj, tj, vqj);
+                // SAFETY: Each active entry names a distinct pending vertex.
+                // Packing preserves that invariant. Stale copies above top are ignored.
+                let v = unsafe { &mut *vj.0 };
+                *fj = find_and_reserve_cavity(v, tj, vqj);
             });
 
         (
@@ -325,18 +340,17 @@ fn add_refining_vertices<'a>(
         )
             .into_par_iter()
             .for_each(|(fj, vj, tj, vqj)| {
-                *fj = *fj && !add_cavity(vj, *tj, vqj, tt);
+                // SAFETY: Reserve has joined and the active entries are unchanged.
+                *fj = *fj && !add_cavity(unsafe { &mut *vj.0 }, *tj, vqj, tt);
             });
 
         // Pack the failed vertices back onto Q
         let mut remain = vec![];
-        unsafe { nc_pack(&vs[offset..top], &flags[..cnt], &mut remain); }
-        vs[offset .. offset + remain.len()]
+        pack(&vs[offset..top], &flags[..cnt], &mut remain);
+        vs[offset..offset + remain.len()]
             .par_iter_mut()
             .enumerate()
-            .for_each(|(j, vj)| unsafe {
-                *vj = *(remain.as_ptr() as usize as *mut &mut Vtx).add(j);
-            });
+            .for_each(|(j, vj)| *vj = remain[j]);
         num_failed += remain.len();
         top = top - cnt + remain.len();
     }
@@ -372,16 +386,15 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
         });
 
     //  set up extra vertices
-    let mut vs = Vec::<&mut Vtx>::with_capacity(extra_vertices);
-    unsafe { vs.set_len(extra_vertices); }
-    (&mut vs, &mut vertices[n..n + extra_vertices])
-        .into_par_iter()
+    // The vertex allocation stays fixed until all refinement rounds finish.
+    let mut vs: Vec<_> = vertices[n..].par_iter_mut()
         .enumerate()
-        .for_each(|(i, (vsi, vi))| {
+        .map(|(i, vi)| {
             *vi = Vtx::new(Point2d::default(), i + n);
             vi.t = Some(&triangles[m + 2 * i]);
-            unsafe { *vsi = (vi as *mut Vtx).as_mut().unwrap() };
-        });
+            VertexPtr(vi)
+        })
+        .collect();
     t.next("initializing");
 
     // these will increase as more are added
@@ -426,23 +439,23 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
         // allocate 1 vertex per bad triangle and assign triangle to it
         (
             &mut bad_t[..num_bad],
-            &mut vertices[n+offset..n+offset+num_bad]
+            &mut vs[offset..offset+num_bad]
         )
             .into_par_iter()
             .for_each(|(bti, vi)| {
                 unsafe { *make_mut!(&bti.bad, u8).unwrap() = 2; }
-                vi.bad_t = Some(bti);
+                // SAFETY: This fresh range has one distinct vertex per bad triangle.
+                unsafe { (*vi.0).bad_t = Some(bti); }
             });
 
         // the new empty work queue
         work_q = TriangleTable::new(num_bad, 1.5);
 
-        // This does all the work adding new vertices, and any new bad triangles to the workQ
-        add_refining_vertices(
-            &mut vs[offset..offset+num_bad],
-            &work_q,
-            &mut vq
-        );
+        // SAFETY: Each round takes a fresh range of the fixed vertex allocation.
+        // Retry packing in earlier rounds only touched entries below offset.
+        unsafe {
+            add_refining_vertices(&mut vs[offset..offset + num_bad], &work_q, &mut vq);
+        }
 
         // push any bad triangles that were left untouched onto the Q
         (0..num_bad)

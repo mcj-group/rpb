@@ -92,14 +92,12 @@ pub fn topology_from_triangles(
     let vs: Vec<_> = (0..n+extra_points).into_par_iter().map(
         |i| if i<n {Vtx::new(tris.p[i], i)} else {Vtx::default()}
     ).collect();
+    let mut triangs: Vec<Tri> = (0..m + 2 * extra_points)
+        .into_par_iter().map(|_| Tri::default()).collect();
+    let mut es: Vec<Edge> = (0..m * 3)
+        .into_par_iter().map(|_| NULL_EDGE).collect();
     let et = EdgeTable::new(m * 6, 1.5);
-    let mut es: Vec<Edge> = Vec::with_capacity(m * 3);
-    let mut triangs: Vec<Tri> = Vec::with_capacity(m + 2 * extra_points);
-    unsafe {
-        es.set_len(m * 3);
-        triangs.set_len(m + 2 * extra_points);
-    }
-    let es_ptr = es.as_ptr() as usize;
+    let es_ptr = es.as_mut_ptr() as usize;
     triangs[..m].par_iter_mut().enumerate().for_each(|(i, t)| {
         for j in 0..3 {
             unsafe {
