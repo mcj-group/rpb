@@ -30,7 +30,7 @@ use num_traits::{PrimInt, ToPrimitive};
 
 use crate::primitives::flatten_by_val;
 use crate::utilities::{log2_up, hash64};
-use crate::{maybe_uninit_vec, DefInt, Timer};
+use crate::{DefInt, Timer};
 use crate::internal::counting_sort::count_sort;
 use crate::internal::integer_sort::integer_sort_;
 
@@ -46,10 +46,6 @@ pub trait HashEq {
 
     fn hash(&self, _a: Self::KT) -> usize { todo!() }
     fn get_key(&self, _a: Self::IT) -> Self::KT { todo!() }
-
-    fn get_key_mut<'a>(&'a self, _a: &'a mut Self::RT) -> &'a mut Self::KT {
-        todo!()
-    }
 
     fn get_key_from_result(&self, _a: Self::RT) -> Self::KT { todo!() }
     fn equal(&self, _a: Self::KT, _b: Self::KT) -> bool { todo!() }
@@ -333,7 +329,8 @@ pub trait RCSHashEq {
     type KT;
     type RT;
 
-    fn init(&self, r: &mut Self::RT, inp: Self::IT);
+    /// Construct the complete entry, including its key, on first insertion.
+    fn init(&self, inp: Self::IT) -> Self::RT;
     fn reduce(&self, s: &[Self::IT]) -> Self::RT;
     fn update(&self, r: &mut Self::RT, inp: Self::IT);
 }
@@ -345,41 +342,45 @@ pub fn seq_collect_reduce_sparse<T, R, HEQ>(
 )
 where
     T: Send + Sync + Clone + Copy + Default,
-    R: Send + Sync + Clone + Copy + Default,
+    R: Send + Sync + Copy,
     HEQ: RCSHashEq<IT=T, RT=R> + HashEq<IT=T, RT=R> + Send + Sync,
     <HEQ as HashEq>::KT: Copy + Default + Send + Sync,
     <HEQ as RCSHashEq>::KT: Copy + Default + Send + Sync,
 {
     let table_size = 3 * inp.len() / 2;
     let mut count = 0usize;
-    let mut table: Vec<R> = maybe_uninit_vec![R::default(); table_size];
+    let mut table = Box::<[R]>::new_uninit_slice(table_size);
     let mut flags = vec![false; table_size];
 
     // hash into buckets
-    for j in 0..inp.len() {
-        let key = helper.get_key(inp[j]);
+    for &item in inp {
+        let key = helper.get_key(item);
         let mut k: usize = helper.hash(key) % table_size;
-        while
-            flags[k]
-            && !helper.equal(helper.get_key_from_result(table[k]), key)
-        {
-            k = if k + 1 == table_size { 0 }  else { k + 1 } ;
-        }
+        loop {
+            if !flags[k] {
+                table[k].write(helper.init(item));
+                flags[k] = true;
+                count += 1;
+                break;
+            }
 
-        if flags[k] {
-            helper.update(&mut table[k], inp[j]);
-        } else {
-            flags[k] = true;
-            count+=1;
-            helper.init(&mut table[k], inp[j]);
-            *helper.get_key_mut(&mut table[k]) = helper.get_key(inp[j]);
+            // SAFETY: The flag is set only after the complete entry is written.
+            let entry = unsafe { table[k].assume_init_mut() };
+            if helper.equal(helper.get_key_from_result(*entry), key) {
+                helper.update(entry, item);
+                break;
+            }
+            k = if k + 1 == table_size { 0 } else { k + 1 };
         }
     }
 
     // pack non-empty entries of table into result sequence
     let mut r = Vec::with_capacity(count);
     for i in 0..table_size {
-        if flags[i] { r.push(table[i]); }
+        if flags[i] {
+            // SAFETY: Occupied slots remain initialized throughout probing.
+            r.push(unsafe { *table[i].assume_init_ref() });
+        }
     }
     debug_assert_eq!(r.len(), count);
 
@@ -392,7 +393,7 @@ pub fn collect_reduce_sparse<T, R, HEQ>(
     res: &mut Vec<R>
 ) where
     T: Copy + Eq + Send + Sync + Default,
-    R: Copy + Send + Sync + Default,
+    R: Copy + Send + Sync,
     HEQ: RCSHashEq<IT=T, RT=R> + HashEq<IT=T, RT=R> + Send + Sync + Copy + Clone,
     <HEQ as HashEq>::KT: Copy + Default + Send + Sync,
     <HEQ as RCSHashEq>::KT: Copy + Default + Send + Sync,
