@@ -33,6 +33,36 @@ use std::sync::atomic::Ordering::SeqCst;
 
 
 
+/// Storage shared by speculative callbacks. Reserve and commit run in
+/// separate phases. Callers must establish disjointness within each phase.
+pub(super) struct PhaseArray<'a, T> {
+    ptr: *mut T,
+    len: usize,
+    _borrow: std::marker::PhantomData<&'a mut [T]>,
+}
+
+// SAFETY: The exclusive borrow lasts through the callbacks and all access
+// requires a separate proof of non-conflict for the selected element.
+unsafe impl<T: Send + Sync> Sync for PhaseArray<'_, T> {}
+
+impl<'a, T: Copy> PhaseArray<'a, T> {
+    pub(super) fn new(data: &'a mut [T]) -> Self {
+        Self { ptr: data.as_mut_ptr(), len: data.len(), _borrow: std::marker::PhantomData }
+    }
+
+    /// SAFETY: No worker can write this element during the read.
+    pub(super) unsafe fn read(&self, i: usize) -> T {
+        assert!(i < self.len);
+        unsafe { self.ptr.add(i).read() }
+    }
+
+    /// SAFETY: The caller has exclusive access to this element for the callback.
+    pub(super) unsafe fn update<R>(&self, i: usize, f: impl FnOnce(&mut T) -> R) -> R {
+        assert!(i < self.len);
+        unsafe { f(&mut *self.ptr.add(i)) }
+    }
+}
+
 pub struct Reservation(AtomicU32);
 
 impl Reservation {
