@@ -58,11 +58,7 @@ pub fn lrs(s: &[DefChar]) -> Result {
 pub fn lrs(s: &[DefChar]) -> Result {
     let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
 
-    let mut sa: Vec<_> = (0..s.len())
-        .into_par_iter()
-        .map(|_| DefAtomInt::default())
-        .collect();
-    atomic_suffix_array(s, &mut sa);
+    let sa = atomic_suffix_array(s);
     t.next("suffix_array");
 
     let lcps = atomic_lcp(s, &sa);

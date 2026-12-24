@@ -399,8 +399,9 @@ fn atomic_split_segment(
 }
 
 #[allow(dead_code)]
-fn atomic_split_segment_top(
-    ranks: &[DefAtomInt],
+// SAFETY: The low 32 bits of cs must be a permutation of 0..ranks.len().
+unsafe fn atomic_split_segment_top(
+    ranks: &mut [MaybeUninit<DefAtomInt>],
     cs: &[u128]
 ) -> (Vec<Seg>, Vec<(DefInt, DefInt)>)
 {
@@ -417,24 +418,25 @@ fn atomic_split_segment_top(
     // scan start i across each segment
     scan_inplace(&mut names, true, |a, b| a.max(b));
 
-    // write new rank into original location
-    let c: Vec<_> = names
-        .par_iter()
-        .zip(cs.par_iter())
-        .map(|(&n, &c)| {
-            ranks[(c & mask) as usize].store(n + 1, ORDER);
-            (0, (c & mask) as DefInt)
+    let dst = ranks.as_mut_ptr() as usize;
+    let c: Vec<_> = names.par_iter().zip(cs.par_iter())
+        .map(|(&name, &key)| {
+            let pos = (key & mask) as DefInt;
+            // SAFETY: Each suffix position owns one distinct slot.
+            unsafe { (dst as *mut DefAtomInt).add(pos as usize).write(DefAtomInt::new(name + 1)); }
+            (0, pos)
         }).collect();
 
     (initial_segments(&names), c)
 }
 
 #[allow(dead_code)]
-pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
+pub fn atomic_suffix_array(ss: &[DefChar]) -> Vec<DefAtomInt> {
     let mut t = Timer::new("sa"); //t.start();
     let n = ss.len();
 
-    if n == 0 { return; }
+    if n == 0 { return Vec::new(); }
+    assert!(n <= DefInt::MAX as usize);
     let mut flags = vec![DefInt::default(); 256];
     #[cfg(feature = "AW_safe")]
     {
@@ -470,7 +472,14 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
     t.next("sort");
 
     // identify segments of equal values
-    let (mut seg_outs, mut c) = atomic_split_segment_top(ranks, &cl);
+    let mut ranks = Vec::<DefAtomInt>::with_capacity(n);
+    // SAFETY: pack_prefixes embeds every position exactly once. Sorting
+    // permutes those positions, so the joined scatter initializes all slots.
+    let (mut seg_outs, mut c) = unsafe {
+        let result = atomic_split_segment_top(&mut ranks.spare_capacity_mut()[..n], &cl);
+        ranks.set_len(n);
+        result
+    };
     drop(cl);
     t.next("split top");
 
@@ -557,7 +566,7 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
                     atomic_split_segment(
                         &mut seg_out[..l],
                         start as DefInt,
-                        ranks,
+                        &ranks,
                         &c[start..start+l]
                     );
                 });
@@ -575,7 +584,7 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
                             l
                         ),
                         start as DefInt,
-                        ranks,
+                        &ranks,
                         &c[start..start+l]);
                     }
             };
@@ -592,4 +601,5 @@ pub fn atomic_suffix_array(ss: &[DefChar], ranks: &[DefAtomInt]) {
         .for_each(|(q, ci)| q.store(ci.1, ORDER));
 
     t.next("rank update");
+    ranks
 }

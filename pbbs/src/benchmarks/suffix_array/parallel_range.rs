@@ -34,6 +34,6 @@ pub fn suffix_array(s: &[DefChar]) -> Vec<crate::DefInt> {
 }
 
 #[cfg(feature = "AW_safe")]
-pub fn suffix_array(s: &[DefChar], r: &mut [crate::DefAtomInt]) {
-    suffix_array::atomic_suffix_array(s, r);
+pub fn suffix_array(s: &[DefChar]) -> Vec<crate::DefAtomInt> {
+    suffix_array::atomic_suffix_array(s)
 }
