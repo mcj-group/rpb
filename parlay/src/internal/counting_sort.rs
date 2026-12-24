@@ -25,7 +25,7 @@ use std::mem::{size_of, MaybeUninit};
 // SOFTWARE.
 // ============================================================================
 
-use rayon;
+use enhanced_rayon::prelude::*;
 use rayon::prelude::*;
 use num_traits::cast::ToPrimitive;
 
@@ -64,7 +64,17 @@ unsafe fn seq_write_<T: Copy, F: ToPrimitive>(
     }).collect();
     for i in range {
         let k = keys.at(i).to_usize().unwrap();
-        buckets[k].split_off_first_mut().expect(KEY_CHANGED).write(inp.at(i));
+        let slot = buckets[k].split_off_first_mut().expect(KEY_CHANGED);
+        // Match Parlay's 64-byte lookahead on the target architecture.
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            let next = slot.as_mut_ptr().cast::<i8>().wrapping_add(64);
+            // SAFETY: SSE is baseline on x86-64. This is a non-faulting hint,
+            // with no Rust dereference of the lookahead address.
+            unsafe { _mm_prefetch(next, _MM_HINT_T0); }
+        }
+        slot.write(inp.at(i));
     }
 }
 
@@ -146,6 +156,7 @@ pub(super) fn count_sort_with_skip<T, F>(
     counts.spare_capacity_mut()[..m]
         .par_chunks_mut(num_buckets)
         .enumerate()
+        .with_gran(1)
         .for_each(|(block, row)| {
             let start = block * block_size;
             // Count locally to avoid false sharing between adjacent rows.
@@ -158,15 +169,21 @@ pub(super) fn count_sort_with_skip<T, F>(
     // SAFETY: Each block initialized one full, disjoint row.
     unsafe { counts.set_len(m); }
 
-    // Aggregate block counts, including a trailing zero for the scan.
-    let mut bucket_offsets: Vec<DefInt> = (0..num_buckets + 1)
-        .into_par_iter()
-        .map(|i| {
-            if i == num_buckets { return 0; }
+    // Parlay schedules bucket reductions and offset columns at the same grain.
+    let bucket_grain = 1 + 1024 / num_blocks;
+    let mut bucket_offsets = Vec::<DefInt>::with_capacity(num_buckets + 1);
+    bucket_offsets.spare_capacity_mut()[..num_buckets]
+        .par_iter_mut()
+        .enumerate()
+        .with_gran(bucket_grain)
+        .for_each(|(i, slot)| {
             let mut v = 0;
             for j in 0..num_blocks { v += counts[j * num_buckets + i]; }
-            v
-        }).collect();
+            slot.write(v);
+        });
+    // SAFETY: Each bucket wrote its total before the join.
+    unsafe { bucket_offsets.set_len(num_buckets); }
+    bucket_offsets.push(0);
 
     // Only callers that can keep using the input may skip the scatter.
     let one_bucket = skip_if_one && bucket_offsets[..num_buckets].contains(&(n as DefInt));
@@ -185,6 +202,7 @@ pub(super) fn count_sort_with_skip<T, F>(
     bucket_offsets[..num_buckets]
         .par_iter()
         .enumerate()
+        .with_gran(bucket_grain)
         .for_each(|(i, bo)| {
             let mut v = out_base + *bo as usize * size_of::<T>();
             for j in 0..num_blocks {
@@ -202,6 +220,7 @@ pub(super) fn count_sort_with_skip<T, F>(
     dest_offsets.par_chunks(num_buckets)
         .zip(counts.par_chunks(num_buckets))
         .enumerate()
+        .with_gran(1)
         .for_each(|(block, (offsets, row))| {
             let start = block * block_size;
             let range = start..n.min(start + block_size);
