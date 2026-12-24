@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -26,143 +25,128 @@ use std::cmp::Ordering;
 // ============================================================================
 
 use rayon::prelude::*;
+use std::cmp::Ordering;
+use std::sync::atomic::{AtomicPtr, Ordering::SeqCst};
 
-type Idx = usize;
+/// A copyable address, not a borrow. Only unsafe code can access its target.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct Ptr<T>(pub *mut T);
+
+// SAFETY: Moving or sharing the address does not grant access to T.
+unsafe impl<T: Send> Send for Ptr<T> {}
+unsafe impl<T: Sync> Sync for Ptr<T> {}
+
+impl<T> Default for Ptr<T> {
+    fn default() -> Self {
+        Self(std::ptr::null_mut())
+    }
+}
+
+impl<T> Ptr<T> {
+    pub fn ptr(&self) -> *mut T {
+        self.0
+    }
+    pub fn is_null(&self) -> bool {
+        self.0.is_null()
+    }
+
+    /// # Safety
+    /// The index must be within the same allocation as the base pointer.
+    pub unsafe fn at(&self, index: usize) -> Self {
+        Self(unsafe { self.0.add(index) })
+    }
+}
 
 pub trait HashHelper {
-    type KT;
-    type ET: Copy + Clone + Send + Sync;
+    type Entry: Copy + Send + Sync;
+    type Key: Ord + Copy;
+    fn hash(key: Self::Key) -> usize;
 
-    fn empty() -> Self::ET;
-    fn hash(s: Self::KT) -> usize;
-    fn is_empty(s: &Self::ET) -> bool;
-    fn get_key(v: Self::ET) -> Self::KT;
-    fn cmp(s: Self::KT, s2:Self::KT) -> Ordering;
-    fn replace_q(s: Self::ET, s2: Self::ET) -> bool;
-    fn cas(p: &mut Self::ET, o: Self::ET, n: Self::ET) -> bool;
+    /// # Safety
+    /// The entry must be live and its key must be immutable.
+    unsafe fn key(entry: Ptr<Self::Entry>) -> Self::Key;
 }
 
-pub struct HashTable<H: HashHelper>
-{
-    m: usize,
-    ta: Vec<H::ET>,
+/// Prioritized linear probing for mesh pointers. Insertion and lookup or
+/// extraction are separate phases. A null slot denotes an empty entry.
+pub struct HashTable<H: HashHelper> {
+    slots: Vec<AtomicPtr<H::Entry>>,
 }
 
-impl<'a, H: HashHelper> HashTable<H>
-{
-    fn _clear(_a: &'a mut [H::ET]) {
-        todo!();
-    }
-
-    fn hash_to_range(&self, h: Idx) -> Idx {
-        h % self.m
-    }
-
-    fn first_index(&self, v: H::KT) -> Idx {
-        self.hash_to_range(H::hash(v))
-    }
-
-    fn increment_index(&self, h: Idx) -> Idx {
-        if h + 1 == self.m { 0 } else { h + 1 }
-    }
-
-    fn _decrement_index(&self, h: Idx) -> Idx {
-        if h == 0 { self.m - 1 } else { h - 1 }
-    }
-
-    fn _less_index(&self, a: Idx, b: Idx) -> bool {
-        if a < b { 2 * (b - a) < self.m } else { 2 * (a - b) > self.m }
-    }
-
-    fn _less_eq_index(&self, a: Idx, b: Idx) -> bool {
-        a == b || self._less_index(a, b)
-    }
-
-
+impl<H: HashHelper> HashTable<H> {
     pub fn new(size: usize, load: f64) -> Self {
         let m = (size as f64 * load) as usize + 100;
-        let empty = H::empty();
-        let ta = (0..m).into_par_iter().map(|_| empty).collect();
-        Self { m, ta }
+        let slots = (0..m)
+            .into_par_iter()
+            .map(|_| AtomicPtr::default())
+            .collect();
+        Self { slots }
     }
 
-    pub fn insert(&self, mut v: H::ET) -> bool {
-        let mut i = self.first_index(H::get_key(v));
+    fn next(&self, i: usize) -> usize {
+        if i + 1 == self.slots.len() {
+            0
+        } else {
+            i + 1
+        }
+    }
+
+    /// # Safety
+    /// Every inserted pointer must remain valid with an immutable key until
+    /// the table is dropped. Concurrent inserts must satisfy this same rule.
+    pub unsafe fn insert(&self, mut value: Ptr<H::Entry>) -> bool {
+        let mut key = unsafe { H::key(value) };
+        let mut i = H::hash(key) % self.slots.len();
         loop {
-            let c = self.ta[i];
-            let clone = unsafe {
-                (self.ta.as_ptr().add(i) as *mut H::ET).as_mut().unwrap()
-            };
-            if H::is_empty(&c) {
-                if H::cas(clone, c, v) { return true; }
-            } else {
-                match H::cmp(H::get_key(v), H::get_key(c)) {
-                    Ordering::Less => i = self.increment_index(i),
-                    Ordering::Equal => {
-                        if !H::replace_q(v, c) { return false; }
-                        else if H::cas(clone, c, v) { return true; }
-                    },
-                    Ordering::Greater => {
-                        if H::cas(clone, c, v) {
-                            v = c;
-                            i = self.increment_index(i);
-                        }
+            let slot = &self.slots[i];
+            let current = Ptr(slot.load(SeqCst));
+            if !current.is_null() {
+                let old = unsafe { H::key(current) };
+                match key.cmp(&old) {
+                    Ordering::Less => {
+                        i = self.next(i);
+                        continue;
                     }
+                    Ordering::Equal => return false,
+                    Ordering::Greater => {}
                 }
+            }
+            if slot
+                .compare_exchange(current.0, value.0, SeqCst, SeqCst)
+                .is_ok()
+            {
+                if current.is_null() {
+                    return true;
+                }
+                value = current;
+                key = unsafe { H::key(value) };
+                i = self.next(i);
             }
         }
     }
 
-    pub fn _update(&self, _v: H::ET) -> bool {
-        todo!()
-    }
-
-    pub fn _delete_val(&self, _v: H::KT) -> bool {
-        todo!()
-    }
-
-    pub fn find(&self, v: H::KT) -> Option<H::ET>
-    where
-        H::KT: Copy
-    {
-        let mut h = self.first_index(v);
-        let mut c = self.ta[h];
+    pub fn find(&self, key: H::Key) -> Option<Ptr<H::Entry>> {
+        let mut i = H::hash(key) % self.slots.len();
         loop {
-            match H::cmp(v, H::get_key(c)) {
-                Ordering::Less => {
-                    h = self.increment_index(h);
-                    c = self.ta[h];
-                },
-                Ordering::Equal => return Some(c),
+            let current = Ptr(self.slots[i].load(SeqCst));
+            if current.is_null() {
+                return None;
+            }
+            // SAFETY: insert requires all keys to outlive the table.
+            match key.cmp(&unsafe { H::key(current) }) {
+                Ordering::Less => i = self.next(i),
+                Ordering::Equal => return Some(current),
                 Ordering::Greater => return None,
             }
         }
     }
 
-    pub fn _count(&self) -> usize {
-        todo!()
-    }
-
-    pub fn entries(&self) -> Vec<H::ET> {
-        crate::primitives::filter(&self.ta, |v| !H::is_empty(v))
-    }
-
-    pub fn _find_index(&self, _v: H::KT) -> Idx {
-        todo!()
-    }
-
-    pub fn _get_index(&self) -> Vec<Idx> {
-        todo!()
-    }
-
-    pub fn print(&self) {
-        println!("implement Display for ET");
-        print!("vals = ");
-        for i in 0..self.m {
-            if !H::is_empty(&self.ta[i]) { print!("{i}, ") }
-            // if &self.ta[i] as *const H::ET != &self.empty as *const H::ET { print!("{i}, ") }
-            // if self.ta[i] != self.empty { print!("{i}:{}, ", self.ta[i]) }
-        }
-        println!();
+    pub fn entries(&mut self) -> Vec<Ptr<H::Entry>> {
+        crate::primitives::filter_map(
+            &self.slots,
+            |slot| !slot.load(SeqCst).is_null(),
+            |slot| Ptr(slot.load(SeqCst)),
+        )
     }
 }

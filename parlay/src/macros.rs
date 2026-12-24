@@ -25,13 +25,6 @@
 // ============================================================================
 
 #[macro_export]
-macro_rules! make_mut {
-    ($immut_ref: expr, $t: ty)
-        => {($immut_ref as *const $t as *mut $t).as_mut()};
-}
-
-
-#[macro_export]
 macro_rules! verbose_println {
     ($($arg:tt)*)
         => {

@@ -53,8 +53,6 @@ pub fn run(
         Algs::INCREMENTAL => incremental::refine,
     };
 
-    #[cfg(feature = "AW_safe")]
-    eprintln!("Warning: incremental Delaunay refinement cannot satisfy AW_safe.");
     time_loop("dr", rounds, Duration::from_secs(1), || {
         let mut result = Triangles::new(Vec::new(), Vec::new());
         f(tris, &mut result);
