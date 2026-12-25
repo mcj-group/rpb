@@ -36,10 +36,15 @@ use spec_for::{Reservation, StatefulSpecFor};
 use crate::union_find::AtomicUnionFind;
 
 
+// Match the two endpoints and three single-word references in unionFindStep.
+#[repr(C)]
 #[derive(Clone)]
-struct SFState {
+struct SFState<'a> {
     u: DefIntS,
     v: DefIntS,
+    edges: &'a EdgeArray,
+    reservations: &'a Vec<Reservation>,
+    uf: &'a AtomicUnionFind,
 }
 
 pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
@@ -54,22 +59,22 @@ pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
         .collect();
 
     let reserve = |i: usize, s: &mut SFState| -> bool {
-        let e = &ea[i];
+        let e = &s.edges[i];
 
-        s.u = uf.find(e.u as i32);
-        s.v = uf.find(e.v as i32);
+        s.u = s.uf.find(e.u as i32);
+        s.v = s.uf.find(e.v as i32);
 
         if s.u > s.v { swap(&mut s.u, &mut s.v); }
 
         if s.u != s.v {
-            rs[s.v as usize].reserve(i as DefInt);
+            s.reservations[s.v as usize].reserve(i as DefInt);
             true
         } else { false }
     };
 
     let commit = |i: usize, s: &mut SFState| -> bool {
-        if rs[s.v as usize].check(i as DefInt) {
-            uf.link(s.v, s.u);
+        if s.reservations[s.v as usize].check(i as DefInt) {
+            s.uf.link(s.v, s.u);
             true
         } else { false }
     };
@@ -77,7 +82,7 @@ pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
     (0..m).stateful_spec_for(
         reserve,
         commit,
-        SFState { u: -1, v: -1 },
+        SFState { u: 0, v: 0, edges: ea, reservations: &rs, uf: &uf },
         100,
     ).expect("failed speculative for");
 
