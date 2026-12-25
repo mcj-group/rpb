@@ -318,9 +318,7 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
         .into_par_iter()
         .map(|i| unsafe {
             let v = vtx_base.at(n + i);
-            let mut vertex = Vertex::new(Point2d::default(), n + i);
-            vertex.t = tri_base.at(m + 2 * i);
-            v.0.write(vertex);
+            (*v.0).t = tri_base.at(m + 2 * i);
             v
         })
         .collect();
@@ -428,13 +426,13 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
         .collect();
     progress("total_points", n0);
 
-    // Extract Triangles for result
-    let mut is: Vec<usize> = vec![];
+    // Reuse the index vector binding so the previous allocation is released.
     let flags: Vec<_> = triangles[0..num_triangs]
         .par_iter()
         .map(|ti| ti.initialized)
         .collect();
     pack_index(&flags, &mut is);
+    drop(flags);
 
     let rt: Vec<_> = (0..is.len())
         .into_par_iter()
