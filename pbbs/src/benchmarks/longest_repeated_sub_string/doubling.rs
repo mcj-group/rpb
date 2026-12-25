@@ -26,7 +26,7 @@ use rayon::prelude::*;
 // ============================================================================
 
 
-use crate::{DefChar, ORDER, DefAtomInt, lcp::lcp, suffix_array::suffix_array};
+use crate::{DefChar, lcp::lcp, suffix_array::suffix_array};
 
 type Result = (usize, usize, usize);
 
@@ -41,15 +41,14 @@ pub fn lrs(s: &[DefChar]) -> Result {
     let lcps = unsafe { lcp(s, &sa) };
     t.next("lcps");
 
-    let dummy = DefAtomInt::default();
     let idx = (&lcps).into_par_iter().enumerate().reduce(
-        || (0, &dummy),
-        |a, b| if a.1.load(ORDER) < b.1.load(ORDER) { b } else { a }
+        || (0, &0),
+        |a, b| if a.1 < b.1 { b } else { a }
     ).0;
     t.next("max_element");
 
     (
-        lcps[idx].load(ORDER) as usize,
+        lcps[idx] as usize,
         sa[idx] as usize,
         sa[idx+1] as usize
     )

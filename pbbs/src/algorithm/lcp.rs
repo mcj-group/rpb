@@ -33,7 +33,7 @@ use crate::range_min::AtomU32RangeMin;
 
 /// # Safety
 /// sa must be the lexicographically sorted permutation of all positions in s.
-pub unsafe fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefAtomInt> {
+pub unsafe fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefInt> {
     let mut t = Timer::new("lcp"); //t.start();
     let mut len = 111;
     let n = sa.len();
@@ -41,7 +41,7 @@ pub unsafe fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefAtomInt> {
     t.next("init");
 
     // compare first len characters of adjacent strings from SA.
-    let l: Vec<_> = (0..n-1).into_par_iter().map(|i| {
+    let mut values: Vec<_> = (0..n-1).into_par_iter().map(|i| {
         let left = sa[i] as usize;
         let right = sa[i + 1] as usize;
         let mut j = 0;
@@ -58,7 +58,7 @@ pub unsafe fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefAtomInt> {
                 }
             }
         { j+=1; }
-        DefAtomInt::new((if j < len { j } else { n }) as DefInt)
+        (if j < len { j } else { n }) as DefInt
     }).collect();
 
     t.next("head");
@@ -66,12 +66,12 @@ pub unsafe fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefAtomInt> {
     // keep indices for which we do not yet know their LCP (i.e. LCP >= len)
     let mut remain = Vec::<usize>::new();
     pack_index(
-        &l.par_iter().map(|li| li.load(ORDER) as usize == n).collect::<Vec<bool>>(),
+        &values.par_iter().map(|&li| li as usize == n).collect::<Vec<bool>>(),
         &mut remain
     );
     t.next("pack");
 
-    if remain.len() == 0 { return l; }
+    if remain.len() == 0 { return values; }
 
     // Every suffix position occurs once. No inverse entry is read until
     // the entire scatter has joined, and no entry changes after that.
@@ -85,6 +85,14 @@ pub unsafe fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefAtomInt> {
     unsafe { isa.set_len(n); }
     t.next("inverse");
 
+    // SAFETY: The integer and atomic representations have identical sizes
+    // and alignment on supported targets. Only this view accesses the values
+    // during doubling. Every query and update joins before returning values.
+    const { assert!(align_of::<DefInt>() == align_of::<DefAtomInt>()); }
+    let l = unsafe {
+        std::slice::from_raw_parts(values.as_mut_ptr().cast::<DefAtomInt>(), values.len())
+    };
+
     // repeatedly double len determining LCP by joining next len chars
     // invariant: before i^th round L contains correct LCPs less than len
     //            and n for the rest of them
@@ -93,7 +101,7 @@ pub unsafe fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefAtomInt> {
     loop {
         // Queries may read other workers' updates. Both the old sentinel
         // and a newly resolved value are >= len, so either is valid here.
-        let rq = AtomU32RangeMin::new(&l, |a, b| a < b, 111);
+        let rq = AtomU32RangeMin::new(l, |a, b| a < b, 111);
         t.next("make range");
 
         remain = parlay::primitives::filter(&remain, |&i| {
@@ -116,5 +124,5 @@ pub unsafe fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefAtomInt> {
         len *= 2;
         if remain.len() <= 0 { break; }
     }
-    return l;
+    return values;
 }
