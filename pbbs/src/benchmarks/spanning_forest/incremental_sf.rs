@@ -33,9 +33,6 @@ use crate::graph::EdgeArray;
 #[path="../../common/spec_for.rs"] mod spec_for;
 use spec_for::{Reservation, StatefulSpecFor};
 
-#[cfg(not(feature = "AW_safe"))]
-use crate::union_find::UnionFind;
-#[cfg(feature = "AW_safe")]
 use crate::union_find::AtomicUnionFind;
 
 
@@ -49,12 +46,6 @@ pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
     let m = ea.non_zeros;
     let n = ea.num_rows;
 
-    #[cfg(not(feature = "AW_safe"))]
-    let uf = UnionFind::new(n);
-    #[cfg(not(feature = "AW_safe"))]
-    let uf_ptr = &uf as *const UnionFind as usize;
-
-    #[cfg(feature = "AW_safe")]
     let uf = AtomicUnionFind::new(n);
 
     let rs: Vec<Reservation> = (0..n)
@@ -65,16 +56,8 @@ pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
     let reserve = |i: usize, s: &mut SFState| -> bool {
         let e = &ea[i];
 
-        #[cfg(feature = "AW_safe")]
-        {
-            s.u = uf.find(e.u as i32);
-            s.v = uf.find(e.v as i32);
-        }
-        #[cfg(not(feature = "AW_safe"))]
-        unsafe {
-            s.u = (uf_ptr as *mut UnionFind).as_mut().unwrap().find(e.u as i32);
-            s.v = (uf_ptr as *mut UnionFind).as_mut().unwrap().find(e.v as i32);
-        }
+        s.u = uf.find(e.u as i32);
+        s.v = uf.find(e.v as i32);
 
         if s.u > s.v { swap(&mut s.u, &mut s.v); }
 
@@ -86,11 +69,7 @@ pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
 
     let commit = |i: usize, s: &mut SFState| -> bool {
         if rs[s.v as usize].check(i as DefInt) {
-            #[cfg(feature = "AW_safe")] { uf.link(s.v, s.u); }
-            #[cfg(not(feature = "AW_safe"))]
-            unsafe {
-                (uf_ptr as *mut UnionFind).as_mut().unwrap().link(s.v, s.u);
-            }
+            uf.link(s.v, s.u);
             true
         } else { false }
     };
