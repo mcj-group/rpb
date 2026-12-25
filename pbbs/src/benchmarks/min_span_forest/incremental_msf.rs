@@ -25,14 +25,12 @@ use rayon::prelude::*;
 // SOFTWARE.
 // ============================================================================
 
-use std::sync::atomic::AtomicBool;
-use parlay::primitives::pack_index_by;
+use parlay::primitives::pack_index;
 use parlay::delayed_tabulate;
 use parlay::internal::sample_sorted;
 use crate::{DefInt, DefIntS};
 use crate::graph::WghEdgeArray;
 use crate::msf::serial_msf::IndexedEdge;
-use crate::ORDER;
 use crate::union_find::AtomicUnionFind;
 
 #[path="../../common/spec_for.rs"] mod spec_for;
@@ -54,7 +52,8 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
     t.next("sort_edges");
 
     let uf = AtomicUnionFind::new(n);
-    let msf_flags: Vec<_> = (0..m).into_par_iter().map(|_| AtomicBool::new(false)).collect();
+    let mut msf_flags: Vec<_> = (0..m).into_par_iter().map(|_| false).collect();
+    let selected = spec_for::PhaseArray::new(&mut msf_flags);
     let rs: Vec<_> = (0..n).into_par_iter().map(|_| Reservation::new()).collect();
     let edges = spec_for::PhaseArray::new(&mut iwea);
     t.next("init");
@@ -87,12 +86,14 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
         } else {
             return false;
         }
-        msf_flags[e.id as usize].store(true, ORDER);
+        // SAFETY: Each active edge has a distinct original ID. Packing
+        // reads the flags only after the final commit has joined.
+        unsafe { selected.update(e.id as usize, |flag| *flag = true); }
         true
     };
 
     (0..m).spec_for(reserve, commit, 20).expect("failed speculative for");
     t.next("speculative_for");
-    pack_index_by(&msf_flags, |flag| flag.load(ORDER), dest);
+    pack_index(&msf_flags, dest);
     t.next("pack");
 }

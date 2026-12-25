@@ -24,7 +24,6 @@
 // SOFTWARE.
 // ============================================================================
 
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use rayon::prelude::*;
 
 use crate::graph::Graph;
@@ -37,19 +36,21 @@ use spec_for::StatefulSpecFor;
 #[derive(Clone)]
 struct MISState<'a> {
     flag: u8,
-    flags: &'a Vec<AtomicU8>,
+    flags: &'a spec_for::PhaseArray<'a, u8>,
     graph: &'a Graph,
 }
 
-pub fn maximal_independent_set(g: &Graph) -> Vec<AtomicU8> {
-    let flags = (0..g.n).into_par_iter().map(|_| AtomicU8::new(0)).collect();
+pub fn maximal_independent_set(g: &Graph) -> Vec<u8> {
+    let mut flags: Vec<u8> = (0..g.n).into_par_iter().map(|_| 0).collect();
+    let view = spec_for::PhaseArray::new(&mut flags);
     let reserve = |i: usize, s: &mut MISState| {
         s.flag = 1;
         let v = s.graph.index(i);
         for j in 0..v.degree {
             let ngh = v.neighbors[j] as usize;
             if ngh < i {
-                match s.flags[ngh].load(Relaxed) {
+                // SAFETY: All commits joined before the read-only reserve phase.
+                match unsafe { s.flags.read(ngh) } {
                     1 => { s.flag = 2; break; }
                     0 => s.flag = 0,
                     _ => {}
@@ -59,11 +60,12 @@ pub fn maximal_independent_set(g: &Graph) -> Vec<AtomicU8> {
         true
     };
     let commit = |i: usize, s: &mut MISState| {
-        s.flags[i].store(s.flag, Relaxed);
+        // SAFETY: Each active vertex ID occurs once and reserve has joined.
+        unsafe { s.flags.update(i, |value| *value = s.flag); }
         s.flag > 0
     };
 
-    let state = MISState { flag: 0, flags: &flags, graph: g };
+    let state = MISState { flag: 0, flags: &view, graph: g };
     (0..g.n).stateful_spec_for(reserve, commit, state, 20)
         .expect("failed speculative for");
     flags
