@@ -1,4 +1,5 @@
 use rayon::prelude::*;
+use enhanced_rayon::prelude::*;
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -221,18 +222,20 @@ pub(super) unsafe fn transpose_buckets<T, C>(
 
         // send each key to correct location within its bucket
         let dest = Destination::new(to);
-        (0..num_blocks).into_par_iter().for_each(|i| {
-            let mut s_offset = i * block_size;
-            for j in 0..num_buckets {
-                let mut d_offset = dest_offsets[i + num_blocks * j].to_usize().unwrap();
-                let len = counts[i * num_buckets + j].to_usize().unwrap();
-                for _ in 0..len {
-                    // SAFETY: The exclusive scan assigns each cell its own range.
-                    unsafe { dest.write(d_offset, MaybeUninit::new(from[s_offset])); }
-                    d_offset+=1; s_offset+=1;
+        (0..num_blocks).into_par_iter()
+            .with_gran(1)
+            .for_each(|i| {
+                let mut s_offset = i * block_size;
+                for j in 0..num_buckets {
+                    let mut d_offset = dest_offsets[i + num_blocks * j].to_usize().unwrap();
+                    let len = counts[i * num_buckets + j].to_usize().unwrap();
+                    for _ in 0..len {
+                        // SAFETY: The exclusive scan assigns each cell its own range.
+                        unsafe { dest.write(d_offset, MaybeUninit::new(from[s_offset])); }
+                        d_offset+=1; s_offset+=1;
+                    }
                 }
-            }
-        });
+            });
     } else {    // for larger input do cache efficient transpose
         dest_offsets = Vec::with_capacity(m);
         Transpose::new(&counts[..m], &mut dest_offsets.spare_capacity_mut()[..m])

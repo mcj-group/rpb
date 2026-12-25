@@ -98,6 +98,7 @@ fn get_buckets<T, F>(
 
     // choosing random pivots
     let mut sample_set: Vec<_> = (0..sample_set_size)
+        .into_par_iter()
         .map(|i| hash64(i as u64) as usize % n)
         .collect();
 
@@ -105,6 +106,7 @@ fn get_buckets<T, F>(
     quick_sort(&mut sample_set, |a, b| less(inp[a], inp[b]));
 
     let pivots: Vec<_> = (0..num_pivots)
+        .into_par_iter()
         .map(|i| sample_set[over_sample * (i+1)])
         .collect();
     if !less(inp[pivots[0]], inp[pivots[num_pivots-1]]) { return None; }
@@ -166,6 +168,7 @@ fn bucket_sort_r<T, F>(
         let inp = unsafe { as_uninit_slice_mut(inp) };
         out.par_ind_chunks_mut(&counts)
             .zip(inp.par_ind_chunks_mut(&counts))
+            .with_gran(4)
             .for_each(|(o, i)| {
                 bucket_sort_r(o, i, less, stable, !inplace);
             });

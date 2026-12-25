@@ -26,6 +26,7 @@
 
 use std::sync::atomic::AtomicU32;
 use rayon::prelude::*;
+use enhanced_rayon::prelude::*;
 use num_traits::PrimInt;
 use num_traits::cast::{FromPrimitive, ToPrimitive};
 
@@ -72,6 +73,7 @@ impl<'a, T, F> RangeMin<'a, T, F> where
         // minimums within each block
         table[0].par_iter_mut()
             .enumerate()
+            .with_gran(1)
             .for_each(|(i, ti)| {
                 let s = i * block_size;
                 let e = n.min(s + block_size);
@@ -198,6 +200,7 @@ impl<'a, F> AtomU32RangeMin<'a, F> where
         // minimums within each block
         table[0].par_iter_mut()
             .enumerate()
+            .with_gran(1)
             .for_each(|(i, ti)| {
                 let s = i * block_size;
                 let e = n.min(s + block_size);

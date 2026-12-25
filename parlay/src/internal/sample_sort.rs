@@ -304,6 +304,7 @@ where
             .collect();
         quick_sort(&mut sample_set, less);
         let pivots: Vec<T> = (0..num_buckets-1)
+            .into_par_iter()
             .map(|i| sample_set[i * OVER_SAMPLE])
             .collect();
 
@@ -314,6 +315,7 @@ where
             .par_chunks_mut(block_size)
             .zip(counts.spare_capacity_mut()[..m].par_chunks_mut(num_buckets))
             .enumerate()
+            .with_gran(1)
             .for_each(|(i, (dest, row))| {
                 let block = copy_block(&buffers, i * block_size, dest);
                 seq_sort_inplace(block, less, stable);
@@ -348,6 +350,7 @@ where
         out
             .par_ind_chunks_mut(&bucket_offsets[..num_buckets])
             .enumerate()
+            .with_gran(1)
             .for_each(|(i, out)| {
                 if i==0 || i==num_buckets-1 || less(pivots[i-1], pivots[i]) {
                     seq_sort_inplace(out, less, stable);

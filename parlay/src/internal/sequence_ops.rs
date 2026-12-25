@@ -25,6 +25,22 @@
 // ============================================================================
 
 use rayon::prelude::*;
+use enhanced_rayon::prelude::*;
+
+/// Generate one value per task index with explicit loop granularity.
+pub fn tabulate_grained<T, F>(n: usize, grain: usize, f: F) -> Vec<T>
+where
+    T: Send + Sync,
+    F: Fn(usize) -> T + Send + Sync,
+{
+    let mut out = Vec::<T>::with_capacity(n);
+    out.spare_capacity_mut()[..n].par_iter_mut().enumerate()
+        .with_gran(grain)
+        .for_each(|(i, slot)| { slot.write(f(i)); });
+    // SAFETY: All n tasks joined and each initialized its own slot.
+    unsafe { out.set_len(n); }
+    out
+}
 
 static _LOG_BLOCK_SIZE: usize = 10;
 pub static _BLOCK_SIZE: usize = 1 << _LOG_BLOCK_SIZE;
@@ -61,11 +77,10 @@ pub fn reduce<T, F>(arr: &[T], op: F) -> T where
         1 => reduce_serial(arr, op),
         _ => {
             // break into blocks and calculate prefix sum of each block
-            let sums: Vec<T> = arr
-                .par_chunks(block_size)
-                .map(|chunk| {
-                    reduce_serial(chunk, op.clone())
-                }).collect();
+            let sums = tabulate_grained(l, 1, |i| {
+                let start = i * block_size;
+                reduce_serial(&arr[start..n.min(start + block_size)], op.clone())
+            });
 
             // calculate prefix sum of the block sums
             reduce(&sums, op)
@@ -132,9 +147,10 @@ where
     T: Default + Copy + Send + Sync,
     F: Fn(T, T) -> T + Clone + Send + Sync,
 {
-    let mut sums: Vec<T> = inp.par_chunks(_BLOCK_SIZE)
-        .map(|chunk| reduce_serial(chunk, op.clone()))
-        .collect();
+    let mut sums = tabulate_grained(num_blocks(inp.len(), _BLOCK_SIZE), 1, |i| {
+        let start = i * _BLOCK_SIZE;
+        reduce_serial(&inp[start..inp.len().min(start + _BLOCK_SIZE)], op.clone())
+    });
     let total = scan_serial_inplace(&mut sums, T::default(), false, op.clone());
     (sums, total)
 }
@@ -158,6 +174,7 @@ where
     // scan each block in parallel with its offset
     (inp.par_chunks(_BLOCK_SIZE), out.par_chunks_mut(_BLOCK_SIZE), sums)
         .into_par_iter()
+        .with_gran(1)
         .for_each(|(in_chunk, l_out, sum)| {
             scan_serial(in_chunk, l_out, sum, inclusive, op.clone());
         });
@@ -179,6 +196,7 @@ where
     let (sums, total) = scan_block_offsets(inp, &op);
     inp.par_chunks_mut(_BLOCK_SIZE)
         .zip(sums.par_iter())
+        .with_gran(1)
         .for_each(|(chunk, &offset)| {
             scan_serial_inplace(chunk, offset, inclusive, op.clone());
         });

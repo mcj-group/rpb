@@ -29,6 +29,7 @@ use rayon::prelude::*;
 use num_traits::{PrimInt, ToPrimitive};
 
 use crate::primitives::flatten_by_val;
+use super::sequence_ops::tabulate_grained;
 use crate::utilities::{log2_up, hash64};
 use crate::{delayed_tabulate, DefInt, Timer};
 use crate::internal::counting_sort::count_sort;
@@ -195,26 +196,22 @@ pub fn collect_reduce_few<T, HEQ>(
     let block_size = n.div_ceil(num_blocks);
     // Rounding up may leave fewer nonempty blocks than requested.
     let num_blocks = n.div_ceil(block_size);
-    let out: Vec<Vec<T>> = (0..num_blocks)
-        .into_par_iter()
-        .map(|i| {
-            let s = i * block_size;
-            let e = n.min(s + block_size);
-            let mut partial = Vec::new();
-            seq_collect_reduce(&inp[s..e], helper, num_buckets, &mut partial);
-            partial
-        }).collect();
+    let out = tabulate_grained(num_blocks, 1, |i| {
+        let s = i * block_size;
+        let e = n.min(s + block_size);
+        let mut partial = Vec::new();
+        seq_collect_reduce(&inp[s..e], helper, num_buckets, &mut partial);
+        partial
+    });
 
     // comibine partial results into total result
-    *res = (0..num_buckets)
-        .into_par_iter()
-        .map(|i| {
-            let mut o_val = helper.init();
-            for j in 0..num_blocks {
-                helper.update(&mut o_val, out[j][i]);
-            }
-            o_val
-        }).collect();
+    *res = tabulate_grained(num_buckets, 1, |i| {
+        let mut o_val = helper.init();
+        for j in 0..num_blocks {
+            helper.update(&mut o_val, out[j][i]);
+        }
+        o_val
+    });
 }
 
 pub fn collect_reduce<T, HEQ>(
@@ -428,19 +425,17 @@ pub fn collect_reduce_sparse<T, R, HEQ>(
     t.next("integer sort");
 
     let heavy_cutoff = gb.heavy_hitters;
-    let tables: Vec<Vec<R>> = (0..num_buckets)
-        .into_par_iter()
-        .map(|i| {
-            let block =
-                &b[bucket_offsets[i] as usize..bucket_offsets[i+1] as usize];
-            if i < heavy_cutoff {
-                vec![helper.reduce(block)]
-            } else {
-                let mut r = vec![];
-                seq_collect_reduce_sparse(&block, helper, &mut r);
-                r
-            }
-        }).collect();
+    let tables = tabulate_grained(num_buckets, 1, |i| {
+        let block =
+            &b[bucket_offsets[i] as usize..bucket_offsets[i+1] as usize];
+        if i < heavy_cutoff {
+            vec![helper.reduce(block)]
+        } else {
+            let mut r = vec![];
+            seq_collect_reduce_sparse(&block, helper, &mut r);
+            r
+        }
+    });
     t.next("block hash");
 
     // flatten the results

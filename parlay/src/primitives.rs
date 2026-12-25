@@ -74,7 +74,10 @@ where
         return;
     }
 
-    let sums = flags.par_chunks(bls).map(sum_bool_serial).collect();
+    let sums = tabulate_grained(block_no, 1, |i| {
+        let start = i * bls;
+        sum_bool_serial(&flags[start..n.min(start + bls)])
+    });
     pack_from_counts(arr_f, flags, |&flag| flag, sums, dest);
 }
 
@@ -86,9 +89,11 @@ where
     B: Sync,
     P: Fn(&B) -> bool + Send + Sync,
 {
-    let sums = flags.par_chunks(_BLOCK_SIZE)
-        .map(|block| block.iter().filter(|flag| selected(flag)).count())
-        .collect();
+    let sums = tabulate_grained(num_blocks(flags.len(), _BLOCK_SIZE), 1, |i| {
+        let start = i * _BLOCK_SIZE;
+        flags[start..flags.len().min(start + _BLOCK_SIZE)]
+            .iter().filter(|flag| selected(flag)).count()
+    });
     let index = |i| T::from(i).expect("pack_index_by: invalid conversion");
     pack_from_counts(index, flags, selected, sums, dest);
 }
@@ -111,6 +116,7 @@ fn pack_from_counts<T, B, F, P>(
         .par_ind_chunks_mut(&sums)
         .zip(flags.par_chunks(bls))
         .enumerate()
+        .with_gran(1)
         .for_each(|(i, (out_chunk, flag_chunk))| {
             let s = i * bls;
             let arr_slice_f = |i| arr_f(s + i);
@@ -159,19 +165,26 @@ where
 {
     let n = input.len();
     let mut flags = Vec::<bool>::with_capacity(n);
-    let sums = flags.spare_capacity_mut()[..n].par_chunks_mut(_BLOCK_SIZE)
+    let blocks = num_blocks(n, _BLOCK_SIZE);
+    let mut sums = Vec::<usize>::with_capacity(blocks);
+    flags.spare_capacity_mut()[..n].par_chunks_mut(_BLOCK_SIZE)
         .zip(input.par_chunks(_BLOCK_SIZE))
-        .map(|(flags, block)| {
+        .zip(sums.spare_capacity_mut()[..blocks].par_iter_mut())
+        .with_gran(1)
+        .for_each(|((flags, block), sum)| {
             let mut count = 0;
             for (slot, item) in flags.iter_mut().zip(block) {
                 let keep = predicate(item);
                 slot.write(keep);
                 count += keep as usize;
             }
-            count
-        }).collect();
-    // SAFETY: The paired chunks have equal lengths and each flag was written.
-    unsafe { flags.set_len(n); }
+            sum.write(count);
+        });
+    // SAFETY: Every input item has a flag and every block wrote one total.
+    unsafe {
+        flags.set_len(n);
+        sums.set_len(blocks);
+    }
     let mut out = Vec::new();
     pack_from_counts(|i| map(&input[i]), &flags, |&flag| flag, sums, &mut out);
     out
