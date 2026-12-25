@@ -13,14 +13,14 @@ fn child(mode: &str) {
         "index" => {
             std::env::set_var("BENCH_PINNING", "index");
             if !allowed.contains(&0) {
-                assert!(worker_affinity::configured_builder().unwrap_err().contains("CPU 0"));
+                assert!(worker_affinity::worker_setup().err().unwrap().contains("CPU 0"));
                 return;
             }
         }
         "no-zero" => {
             affinity::set_thread_affinity(&[all[1], all[2]]).unwrap();
             std::env::set_var("BENCH_PINNING", "index");
-            assert!(worker_affinity::configured_builder().unwrap_err().contains("CPU 0"));
+            assert!(worker_affinity::worker_setup().err().unwrap().contains("CPU 0"));
             return;
         }
         "explicit" => {
@@ -29,21 +29,27 @@ fn child(mode: &str) {
         }
         "outside" => {
             std::env::set_var("BENCH_CPU_MASK", all[1].to_string());
-            assert!(worker_affinity::configured_builder().is_err());
+            assert!(worker_affinity::worker_setup().is_err());
             return;
         }
         "invalid" => {
             std::env::set_var("BENCH_PINNING", "typo");
-            assert!(worker_affinity::configured_builder().is_err());
+            assert!(worker_affinity::worker_setup().is_err());
             return;
         }
-        "none" => {}
+        "none" | "single" => {}
         _ => panic!("unknown test mode"),
     }
-    std::env::set_var("RAYON_NUM_THREADS", "5");
+    let workers = if mode == "single" { 1 } else { 5 };
+    std::env::set_var("RAYON_NUM_THREADS", workers.to_string());
     worker_affinity::initialize();
-    let masks = rayon::broadcast(|ctx| (ctx.index(), affinity::get_thread_affinity().unwrap()));
-    assert_eq!(masks.len(), 5);
+    assert_eq!(rayon::current_thread_index(), Some(0));
+    let main = std::thread::current().id();
+    let masks = rayon::broadcast(|ctx| {
+        assert_eq!(ctx.index() == 0, std::thread::current().id() == main);
+        (ctx.index(), affinity::get_thread_affinity().unwrap())
+    });
+    assert_eq!(masks.len(), workers);
     for (index, actual) in masks {
         let expected = if mode == "index" { vec![allowed[index % allowed.len()]] } else { allowed.clone() };
         assert_eq!(actual, expected, "worker {index}, mode {mode}");
@@ -57,7 +63,7 @@ fn main() {
         child(&mode);
         return;
     }
-    for mode in ["none", "index", "explicit", "outside", "invalid", "no-zero"] {
+    for mode in ["single", "none", "index", "explicit", "outside", "invalid", "no-zero"] {
         assert!(std::process::Command::new(std::env::current_exe().unwrap())
             .arg(mode).status().unwrap().success(), "failed mode {mode}");
     }

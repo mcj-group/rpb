@@ -15,9 +15,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const ROUNDS: usize = 3;
 const EXCLUDED: Duration = Duration::from_millis(300);
 
-fn child(warmup: bool) {
-    let pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
-    // Start both workers, then simulate loading that uses Rayon.
+fn child(warmup: bool, workers: usize) {
+    let pool = ThreadPoolBuilder::new().num_threads(workers).use_current_thread().build().unwrap();
+    assert_eq!(rayon::current_thread_index(), Some(0));
+    // Simulate loading that uses Rayon.
     pool.broadcast(|_| sleep(Duration::from_millis(1)));
     pool.install(|| sleep(EXCLUDED));
     let calls = Cell::new(0);
@@ -38,7 +39,10 @@ fn child(warmup: bool) {
         },
         |_| {
             let start = Instant::now();
-            pool.install(|| sleep(Duration::from_millis(20)));
+            // Ordinary serial code on either side of nested parallel work.
+            sleep(Duration::from_millis(15));
+            rayon::join(|| sleep(Duration::from_millis(5)), || sleep(Duration::from_millis(5)));
+            sleep(Duration::from_millis(15));
             let elapsed = start.elapsed();
             if !warmup || calls.get() > 0 {
                 computation_ns.borrow_mut().push(elapsed.as_nanos() as u64);
@@ -71,7 +75,7 @@ fn child(warmup: bool) {
 
 fn main() {
     if let Some(mode) = std::env::args().nth(1) {
-        child(mode == "warmup");
+        child(mode == "warmup", if mode == "single" { 1 } else { 2 });
         return;
     }
 
@@ -82,7 +86,8 @@ fn main() {
     let root =
         std::env::temp_dir().join(format!("rpb-timed-regions-{}-{stamp}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
-    for mode in ["warmup", "no-warmup"] {
+    for mode in ["warmup", "no-warmup", "single"] {
+        let workers = if mode == "single" { 1 } else { 2 };
         let directory = root.join(mode);
         fs::create_dir(&directory).unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
@@ -127,8 +132,12 @@ fn main() {
                         "kind": "user", "value": format!("test/iteration/{}", index + 1)
                     })
                 );
-                assert_eq!(snapshot["total"]["worker_count"], 2);
-                let average = snapshot["total"]["observed_ns"].as_u64().unwrap() / 2;
+                assert_eq!(snapshot["total"]["worker_count"], workers);
+                // Both 15 ms serial phases must be attributed to worker zero.
+                let main = &snapshot["workers"][0]["stats"];
+                assert!(main["times_ns"]["working"].as_u64().unwrap() >= 30_000_000);
+                assert!(main["observed_ns"].as_u64().unwrap().abs_diff(measurements[index]) < 10_000_000);
+                let average = snapshot["total"]["observed_ns"].as_u64().unwrap() / workers;
                 assert!(
                     average.abs_diff(measurements[index]) < 100_000_000,
                     "{mode}, round {}: observed {average} ns vs computation {} ns",

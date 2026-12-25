@@ -47,8 +47,8 @@ pub fn time_loop<R>(
 /// Drop the previous result before setup, including across the warm-up boundary.
 /// Each run borrows the input returned by initf. Only runf is timed. Setup,
 /// input cleanup and reporting stay outside the per-iteration timer and
-/// scheduler snapshots. Call on the main thread, outside a worker pool, and
-/// finish all parallel work before returning from runf.
+/// scheduler snapshots. Call from the main thread registered as worker 0,
+/// outside an active job. Finish all parallel work before returning from runf.
 pub fn time_loop_with_setup<I, R>(
     name: &str,
     rounds: usize,
@@ -80,9 +80,17 @@ pub fn time_loop_with_setup<I, R>(
         #[cfg(feature = "sched-stats")]
         drop(rayon::sched_stats::snapshot_and_reset());
 
-        t.start();
-        let current = runf(&mut input);
-        let elapsed = t.stop();
+        let mut measure = || {
+            t.start();
+            let current = runf(&mut input);
+            (current, t.stop())
+        };
+        // Include serial phases on worker 0 without scheduling an extra task.
+        // Enter and leave the accounting guard outside the wall timer.
+        #[cfg(feature = "sched-stats")]
+        let (current, elapsed) = rayon::sched_stats::with_work(&mut measure);
+        #[cfg(not(feature = "sched-stats"))]
+        let (current, elapsed) = measure();
 
         // Capture before printing or cleanup, with all instrumentation calls
         // outside the wall timer. The automatic exit snapshot remains separate.

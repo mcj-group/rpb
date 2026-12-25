@@ -42,7 +42,7 @@ fn selection(allowed: &[usize], policy: &str, mask: &str) -> Result<Option<(Vec<
     Ok(None)
 }
 
-pub fn configured_builder() -> Result<ThreadPoolBuilder, String> {
+pub fn worker_setup() -> Result<impl Fn(usize) + Clone, String> {
     // Snapshot the creator's mask before any worker receives a singleton mask.
     let allowed = get_thread_affinity().map_err(|e| e.to_string())?;
     let policy = std::env::var("BENCH_PINNING").unwrap_or_default();
@@ -52,7 +52,7 @@ pub fn configured_builder() -> Result<ThreadPoolBuilder, String> {
     if policy == "index" && mask.is_empty() && !allowed.contains(&0) {
         return Err("BENCH_PINNING=index requires CPU 0 for the main thread, but it is outside inherited affinity".into());
     }
-    Ok(ThreadPoolBuilder::new().start_handler(move |index| {
+    Ok(move |index| {
         if let Some((cpus, by_index)) = &selected {
             let worker_mask = if *by_index {
                 let slot = index % cpus.len();
@@ -67,26 +67,21 @@ pub fn configured_builder() -> Result<ThreadPoolBuilder, String> {
             actual.sort_unstable();
             let cpus = actual.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
             eprintln!("[worker-affinity] runtime=rayon worker={index} cpus=[{cpus}]");
+            if index == 0 {
+                eprintln!("[main-affinity] runtime=rayon cpus=[{cpus}]");
+            }
         }
-    }))
+    })
 }
 
 pub fn initialize() {
-    let pin_main = std::env::var("BENCH_PINNING").as_deref() == Ok("index")
-        && std::env::var("BENCH_CPU_MASK").unwrap_or_default().is_empty();
-    // Build the pool with the full inherited mask first. Narrowing the main
-    // thread earlier would also narrow worker discovery and default pool size.
-    configured_builder()
-        .expect("invalid benchmark affinity configuration")
+    let setup = worker_setup().expect("invalid benchmark affinity configuration");
+    ThreadPoolBuilder::new()
+        .use_current_thread()
+        .start_handler(setup.clone())
         .build_global()
         .expect("failed to initialize Rayon benchmark pool");
-    if pin_main {
-        set_thread_affinity(&[0]).expect("failed to pin benchmark main thread to CPU 0");
-    }
-    if std::env::var("BENCH_AFFINITY_LOG").as_deref() == Ok("1") {
-        let mut actual = get_thread_affinity().expect("failed to read benchmark main thread affinity");
-        actual.sort_unstable();
-        let cpus = actual.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
-        eprintln!("[main-affinity] runtime=rayon cpus=[{cpus}]");
-    }
+    // Rayon skips the start handler for the calling thread. Pin it only after
+    // spawning the others so they inherit the full allowed CPU set.
+    setup(0);
 }
