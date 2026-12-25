@@ -192,7 +192,9 @@ pub fn collect_reduce_few<T, HEQ>(
     }
 
     // partial results for each block
-    let block_size = ((n - 1) / num_blocks) + 1;
+    let block_size = n.div_ceil(num_blocks);
+    // Rounding up may leave fewer nonempty blocks than requested.
+    let num_blocks = n.div_ceil(block_size);
     let out: Vec<Vec<T>> = (0..num_blocks)
         .into_par_iter()
         .map(|i| {
