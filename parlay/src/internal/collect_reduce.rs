@@ -439,6 +439,6 @@ pub fn collect_reduce_sparse<T, R, HEQ>(
     t.next("block hash");
 
     // flatten the results
-    flatten_by_val(&tables, res);
+    flatten_by_val(tables, res);
     t.next("flatten");
 }

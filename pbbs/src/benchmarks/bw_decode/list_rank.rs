@@ -36,6 +36,7 @@ use parlay::{delayed_tabulate, Timer};
 use parlay::random::Random;
 use parlay::primitives::{pack_index_by, flatten};
 use parlay::internal::counting_sort::count_sort;
+use parlay::internal::sequence_ops::tabulate_grained;
 
 // Use atomic accesses only while marking. Multiple samples of the same
 // position store the same tagged value, so no read-modify-write is needed.
@@ -118,7 +119,8 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
     // as following the list, add characters to a buffer
     // at the end return the buffer trimmed to fit the substring exactly
     // also return pointer to the next head
-    let blocks: Vec<_> = heads.par_iter().map(|&cur_head| {
+    let blocks = tabulate_grained(heads.len(), 1, |i| {
+        let cur_head = heads[i];
         let buffer_len = block_size * 30;
         let mut buffer = Vec::with_capacity(buffer_len);
         let mut pos = cur_head as usize;
@@ -132,9 +134,9 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
 
             if pos >= n { break; }
         }
-        let trimmed = buffer.as_slice().to_vec();
+        let trimmed: Vec<_> = buffer.par_iter().cloned().collect();
         (trimmed, pos % n)
-    }).collect();
+    });
     t.next("follow pointers");
 
     // location in heads for each head in s

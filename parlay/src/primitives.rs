@@ -209,16 +209,34 @@ where
             assert_eq!(out_chunk.len(), a.len());
             (*a, out_chunk)
                 .into_par_iter()
-                .with_gran(1024)
+                .with_gran(1000)
                 .for_each(|(ai, oi)| { oi.write(*ai); });
         });
     // SAFETY: The scanned lengths cover 0..len and every chunk was copied.
     unsafe { dest.set_len(len); }
 }
 
-pub fn flatten_by_val<T>(arr: &[Vec<T>], dest: &mut Vec<T>) where
+/// Flatten owned buckets and release each allocation as soon as it is copied.
+pub fn flatten_by_val<T>(mut arr: Vec<Vec<T>>, dest: &mut Vec<T>)
+where
     T: Copy + Send + Sync,
 {
-    let ref_arr: Vec<_> = arr.iter().map(|a| a).collect();
-    flatten(&ref_arr, dest);
+    let mut offsets: Vec<_> = arr.par_iter().map(Vec::len).collect();
+    let len = scan_inplace(&mut offsets, false, |a, b| a + b);
+    *dest = Vec::with_capacity(len);
+    if len == 0 { return; }
+
+    let chunk = (1024 * size_of::<usize>() / size_of::<T>().max(1)).max(1);
+    dest.spare_capacity_mut()[..len]
+        .par_ind_chunks_mut(&offsets)
+        .zip(arr.par_iter_mut())
+        .for_each(|(out, bucket)| {
+            let src = std::mem::take(bucket);
+            assert_eq!(out.len(), src.len());
+            out.par_chunks_mut(chunk).zip(src.par_chunks(chunk))
+                .with_gran(1)
+                .for_each(|(to, from)| { to.write_copy_of_slice(from); });
+        });
+    // SAFETY: The scanned lengths partition the output. Each chunk was filled.
+    unsafe { dest.set_len(len); }
 }
