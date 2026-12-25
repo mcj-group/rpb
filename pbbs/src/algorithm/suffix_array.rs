@@ -158,23 +158,30 @@ fn pack_prefixes(ss: &[DefChar]) -> (Vec<u128>, DefInt) {
     let padded = (0..n + nchars - 1).into_par_iter();
     let rank = |i: usize| if i < n { flags[ss[i] as usize] } else { 0 };
 
-    fn pack<T: Copy + Sync + Into<u128>>(s: &[T], n: usize, m: u128, nchars: usize) -> Vec<u128> {
+    // Keep the base narrow and the digit loop separate from the parallel iterator.
+    #[inline(never)]
+    fn window_key<T: Copy + Into<u128>>(window: &[T], base: DefInt) -> u128 {
+        let mut key = window[0].into();
+        for &digit in &window[1..] {
+            key = key * u128::from(base) + digit.into();
+        }
+        key
+    }
+
+    fn pack<T: Copy + Sync + Into<u128>>(s: &[T], n: usize, m: DefInt, nchars: usize) -> Vec<u128> {
         (0..n).into_par_iter().map(|i| {
-            let mut r = s[i].into();
-            for j in 1..nchars {
-                r = r * m + s[i + j].into();
-            }
-            (r << 32) + i as u128
+            let key = window_key(&s[i..i + nchars], m);
+            (key << 32) + i as u128
         }).collect()
     }
 
     // Keep byte-sized ranks unless all 256 byte values occur.
     let keys = if m <= 256 {
         let s: Vec<_> = padded.map(|i| rank(i) as u8).collect();
-        pack(&s, n, m as u128, nchars)
+        pack(&s, n, m, nchars)
     } else {
         let s: Vec<_> = padded.map(|i| rank(i) as u16).collect();
-        pack(&s, n, m as u128, nchars)
+        pack(&s, n, m, nchars)
     };
     (keys, nchars as DefInt)
 }
