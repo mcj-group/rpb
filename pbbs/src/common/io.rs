@@ -78,65 +78,30 @@ where
 pub(crate) fn read_file_to_vec_seq<T, P>(fname: P) -> Vec<T>
 where
     T: std::str::FromStr,
-    <T as std::str::FromStr>::Err : std::fmt::Debug,
-    P: AsRef<std::path::Path>
+    T::Err: std::fmt::Debug,
+    P: AsRef<std::path::Path>,
 {
-    let s = fs::read_to_string(fname)
-        .expect("cannot read input file");
-    let w: Vec<_> = s.split('\n').collect();
-    w
-        .into_iter()
-        .map(str::parse)
-        .filter(Result::is_ok)
-        .map(Result::unwrap)
-        .collect::<Vec<T>>()
+    let text = fs::read_to_string(fname).expect("cannot read input file");
+    let mut lines = text.lines();
+    assert_eq!(lines.next().map(str::trim), Some("sequenceInt"));
+    lines.map(|line| line.trim().parse().expect("invalid integer record")).collect()
 }
 
+/// Parse each PBBS record once. Filtering parse results would silently drop
+/// malformed records and force a second parse when gathering ERI survivors.
 #[allow(dead_code)]
-pub(crate) fn read_file_to_vec<T, P, F>(
-    fname: P,
-    debug_assert: Option<F>
-) -> Vec<T> where
+pub(crate) fn read_file_to_vec<T, P>(fname: P, header: &str) -> Vec<T>
+where
     T: std::str::FromStr + Send,
-    <T as std::str::FromStr>::Err : std::fmt::Debug + Send,
+    T::Err: std::fmt::Debug,
     P: AsRef<std::path::Path>,
-    F: Fn(&[&str]),
 {
-    let s = fs::read_to_string(fname)
-        .expect("cannot read input file");
-    let w: Vec<_> = s.par_split('\n').collect();
-    if debug_assert.is_some() {
-        debug_assert.unwrap()(&w);
-    }
-    w
-        .into_par_iter()
-        .map(str::parse)
-        .filter(Result::is_ok)
-        .map(Result::unwrap)
+    let text = fs::read_to_string(fname).expect("cannot read input file");
+    let (first, body) = text.split_once('\n').unwrap_or((&text, ""));
+    assert_eq!(first.trim(), header, "invalid input header");
+    body.par_lines()
+        .map(|line| line.trim().parse().expect("invalid input record"))
         .collect()
-}
-
-#[allow(dead_code)]
-pub(crate) fn read_big_file_to_vec<T, P, F>(
-    fname: P,
-    debug_assert: Option<F>,
-    dest: &mut Vec<T>
-) where
-    T: std::str::FromStr + Send,
-    <T as std::str::FromStr>::Err : std::fmt::Debug + Send,
-    P: AsRef<std::path::Path>,
-    F: Fn(&[&str]),
-{
-    if debug_assert.is_some() {
-        eprintln!("debug_assert is not supported for read_big_file_to_vec");
-    }
-    *dest = fs::read_to_string(fname)
-        .expect("cannot read input file")
-        .par_split('\n')
-        .map(str::parse)
-        .filter(Result::is_ok)
-        .map(Result::unwrap)
-        .collect();
 }
 
 #[allow(dead_code)]

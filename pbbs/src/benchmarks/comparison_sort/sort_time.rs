@@ -94,10 +94,7 @@ fn main() {
 
     let args = Args::parse();
 
-    let arr: Vec<i32> = read_file_to_vec(
-        &args.ifname,
-        Some { 0: |w: &[&str]| {debug_assert_eq!(w[0], "sequenceInt")} }
-    );
+    let arr: Vec<i32> = read_file_to_vec(&args.ifname, "sequenceInt");
 
     let less = |a: i32, b: i32| a < b;
 

@@ -47,10 +47,7 @@ pub fn check(arr: &[usize]) -> Result<(), String> {
 
 fn main() {
     let args = Args::parse();
-    let r: Vec<usize> = read_file_to_vec(
-        &args.rfname,
-        Some{ 0:|_: &[&str]| {debug_assert_eq!(true, true)} }
-    );
+    let r: Vec<usize> = read_file_to_vec(&args.rfname, "sequenceInt");
 
     check(&r).unwrap();
 }

@@ -42,10 +42,7 @@ where
     T: Float + FromStr + Send,
     <T as std::str::FromStr>::Err: Debug
 {
-    read_file_to_vec(
-        fname,
-        Some {0: |w: &[&str]| debug_assert_eq!(w[0], "pbbs_sequencePoint2d")}
-    )
+    read_file_to_vec(fname, "pbbs_sequencePoint2d")
 }
 
 pub fn read_points3d_from_file<T>(fname: &str) -> Vec<Point3d<T>>
@@ -53,53 +50,36 @@ where
     T: Float + FromStr + Send,
     <T as std::str::FromStr>::Err: Debug
 {
-    read_file_to_vec(
-        fname,
-        Some {0: |w: &[&str]| debug_assert_eq!(w[0], "pbbs_sequencePoint3d")}
-    )
+    read_file_to_vec(fname, "pbbs_sequencePoint3d")
 }
 
-pub fn read_triangles_from_file<P>(fname: &str, offset: usize) -> Triangles<P>
+pub fn read_triangles_from_file<P>(fname: &str, offset: usize) -> Triangles<Point2d<P>>
 where
-    P: FromStr + Send,
+    P: Float + FromStr + Send,
     <P as std::str::FromStr>::Err: Debug + Send
 {
     let w = fs::read_to_string(fname)
         .expect("cannot read input triangles's file");
-    let mut w: Vec<&str> = w.trim().par_split_whitespace().collect();
-
-    // Parse header: string
-    assert_eq!(w.remove(0), HEADER_TRI);
-
-    // Parse header: n and m
-    let n: usize = w.remove(0).parse().unwrap();
-    let m: usize = w.remove(0).parse().unwrap();
-    debug_assert_eq!(w.len(), n*2 + m*3);
-
-    // Parse points and triangles
-    let pnts: Vec<P> = w[..n*2]
-        .into_par_iter()
-        .cloned()
-        .chunks(2)
-        .map(|c| str::parse(&c.join(" ")))
-        .filter(Result::is_ok)
-        .map(Result::unwrap)
+    let words: Vec<_> = w.par_split_whitespace().filter(|s| !s.is_empty()).collect();
+    assert_eq!(words.first().copied(), Some(HEADER_TRI));
+    let n: usize = words[1].parse().expect("invalid point count");
+    let m: usize = words[2].parse().expect("invalid triangle count");
+    let (points, triangles) = words[3..].split_at(n.checked_mul(2).unwrap());
+    assert_eq!(triangles.len(), m.checked_mul(3).unwrap());
+    let pnts = points.par_chunks(2)
+        .map(|pair| Point2d::new(
+            pair[0].parse().expect("invalid x coordinate"),
+            pair[1].parse().expect("invalid y coordinate"),
+        ))
         .collect();
-
-    let offset = offset as i32;
-    let tris: Vec<Tri> = w[n*2..]
-        .into_par_iter()
-        .cloned()
-        .chunks(3)
-        .map( |s: Vec::<&str> | {
-            [
-                s[0].parse::<i32>().unwrap() - offset,
-                s[1].parse::<i32>().unwrap() - offset,
-                s[2].parse::<i32>().unwrap() - offset
-            ]
-        }).collect();
-    debug_assert_eq!(pnts.len(), n);
-    debug_assert_eq!(tris.len(), m);
+    let offset = i32::try_from(offset).unwrap();
+    let tris = triangles.par_chunks(3).map(|face| {
+        [0, 1, 2].map(|i| {
+            let id = face[i].parse::<i32>().unwrap().checked_sub(offset).unwrap();
+            assert!((id as usize) < n, "invalid vertex index");
+            id
+        })
+    }).collect();
 
     Triangles::new(pnts, tris)
 }

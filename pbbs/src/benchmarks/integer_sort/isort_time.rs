@@ -31,7 +31,7 @@
 #[path ="../../common/io.rs"] mod io;
 
 use std::time::Duration;
-use io::{read_big_file_to_vec, write_slice_to_file_seq};
+use io::{read_file_to_vec, write_slice_to_file_seq};
 
 define_args!(
     Algs::PARRADIX,
@@ -66,12 +66,7 @@ fn main() {
     init!();
 
     let args = Args::parse();
-    let mut arr = Vec::new();
-    read_big_file_to_vec(
-        &args.ifname,
-        Some { 0: |w: &[&str]| {debug_assert_eq!(w[0], "sequenceInt")} },
-        &mut arr
-    );
+    let arr = read_file_to_vec(&args.ifname, "sequenceInt");
     let (r, d) = run(args.algorithm, args.rounds, &arr, args.bits);
 
     finalize!(

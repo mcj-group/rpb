@@ -49,14 +49,11 @@ impl FromStr for Edge {
     type Err = ParseEdgeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let s: Vec<&str> = s
-            .trim()
-            .split_whitespace()
-            .collect();
-        if s.len() != 2 { return Err(ParseEdgeError); }
-        let (a, b) = (s[0].parse(), s[1].parse());
-        if a.is_err() || b.is_err() { return Err(ParseEdgeError); }
-        Ok(Self::new(a.unwrap(), b.unwrap()))
+        let mut fields = s.split_whitespace();
+        let u = fields.next().ok_or(ParseEdgeError)?.parse().map_err(|_| ParseEdgeError)?;
+        let v = fields.next().ok_or(ParseEdgeError)?.parse().map_err(|_| ParseEdgeError)?;
+        if fields.next().is_some() { return Err(ParseEdgeError); }
+        Ok(Self::new(u, v))
     }
 }
 
@@ -127,13 +124,12 @@ impl FromStr for WghEdge {
     type Err = ParseEdgeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let s: Vec<&str> = s.trim().split_whitespace().collect();
-        if s.len() != 3 { return Err(ParseEdgeError); }
-        let (a, b, w) = (s[0].parse(), s[1].parse(), s[2].parse());
-        if a.is_err() || b.is_err() || w.is_err() {
-            return Err(ParseEdgeError);
-        }
-        Ok(Self::new(a.unwrap(), b.unwrap(), w.unwrap()))
+        let mut fields = s.split_whitespace();
+        let u = fields.next().ok_or(ParseEdgeError)?.parse().map_err(|_| ParseEdgeError)?;
+        let v = fields.next().ok_or(ParseEdgeError)?.parse().map_err(|_| ParseEdgeError)?;
+        let w = fields.next().ok_or(ParseEdgeError)?.parse().map_err(|_| ParseEdgeError)?;
+        if fields.next().is_some() { return Err(ParseEdgeError); }
+        Ok(Self::new(u, v, w))
     }
 }
 

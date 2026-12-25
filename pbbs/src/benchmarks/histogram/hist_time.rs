@@ -34,7 +34,7 @@ use clap::Parser;
 
 use misc::*;
 use hist::{sequential, parallel};
-use io::{read_big_file_to_vec, write_slice_to_file_seq};
+use io::{read_file_to_vec, write_slice_to_file_seq};
 
 
 #[derive(Parser, Debug)]
@@ -85,12 +85,7 @@ pub fn run(alg: Algs, rounds: usize, buckets: usize, arr: &[u32]) -> (Vec<u32>, 
 fn main() {
     init!();
     let args = Args::parse();
-    let mut arr = Vec::new();
-    read_big_file_to_vec(
-        &args.ifname,
-        Some { 0: |w: &[&str]| {debug_assert_eq!(w[0], "sequenceInt")} },
-        &mut arr
-    );
+    let arr = read_file_to_vec(&args.ifname, "sequenceInt");
     let (r, d) = run(args.algorithm, args.rounds, args.buckets, &arr);
 
     finalize!(

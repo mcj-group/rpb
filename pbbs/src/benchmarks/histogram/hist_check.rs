@@ -71,11 +71,8 @@ pub fn check(inp: &mut [usize], out: &mut [usize], buckets: usize) -> bool {
 fn main() {
     eprintln!("WARNING: hist_check needs improvement.");
     let args = Args::parse();
-    let mut inp = read_file_to_vec(
-        &args.ifname,
-        Some(|a: &[&str]| assert_eq!(a[0], "sequenceInt"))
-    );
-    let mut out = read_file_to_vec(&args.rfname, Some(|_: &[&str]| {}));
+    let mut inp = read_file_to_vec(&args.ifname, "sequenceInt");
+    let mut out = read_file_to_vec(&args.rfname, "sequenceInt");
     if check(&mut inp, &mut out, args.buckets) { println!("OK"); }
     else { eprintln!("ERR"); std::process::exit(1); }
 }

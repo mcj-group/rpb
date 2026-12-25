@@ -32,7 +32,7 @@ use rayon::prelude::*;
 
 use parlay::verbose_println;
 use crate::DefInt;
-use super::io::{read_file_to_vec, read_big_file_to_vec};
+use super::io::read_file_to_vec;
 use super::graph::*;
 
 const ADJ_GRAPH_HEADER: &str = "AdjacencyGraph";
@@ -83,11 +83,7 @@ pub fn read_edge_array_from_file(fname: &str) -> EdgeArray {
     };
 
     verbose_println!("reading file...");
-    read_big_file_to_vec(
-        fname,
-        Some { 0: |w: &[&str]| {debug_assert_eq!(w[0], "EdgeArray")} },
-        &mut ea.es
-    );
+    ea.es = read_file_to_vec(fname, "EdgeArray");
     let n = ea.es.len();
 
     verbose_println!("finding_max...");
@@ -109,11 +105,7 @@ pub fn read_edge_array_from_file(fname: &str) -> EdgeArray {
 }
 
 pub fn read_wgh_edge_array_from_file(fname: &str) -> WghEdgeArray {
-    let es: Vec<WghEdge> = read_file_to_vec(
-        fname,
-        Some { 0: |w: &[&str]| {
-            debug_assert_eq!(w[0], "WeightedEdgeArray")
-        }} );
+    let es: Vec<WghEdge> = read_file_to_vec(fname, "WeightedEdgeArray");
 
     let m = es
         .par_iter()
