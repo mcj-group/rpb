@@ -41,7 +41,9 @@ impl<T: PrimInt> HashEq for DedupHelper<T>
     type RT = T;
 
     fn hash(&self, a: Self::KT) -> usize {
-        a.to_u64().unwrap().wrapping_mul(0xbf58_476d_1ce4_e5b9) as usize
+        // C++ converts signed values modulo 2^64 before multiplication.
+        let x = a.to_u64().unwrap_or_else(|| a.to_i64().unwrap() as u64);
+        x.wrapping_mul(0xbf58_476d_1ce4_e5b9) as usize
     }
     fn get_key(&self, a: Self::IT) -> Self::KT { a }
     fn get_key_from_result(&self, a: Self::RT) -> Self::KT { a }
