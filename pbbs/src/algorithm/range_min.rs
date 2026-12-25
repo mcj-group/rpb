@@ -62,7 +62,7 @@ impl<'a, T, F> RangeMin<'a, T, F> where
         let depth = log2_up(m + 1);
         let mut table: Vec<_> = (0..depth)
             .into_par_iter()
-            .map(|_| vec![T::zero(); m])
+            .map(|_| (0..m).into_par_iter().map(|_| T::zero()).collect::<Vec<_>>())
             .collect();
         let min_idx = |i: T, j: T| -> T {
             if (less)(
@@ -187,7 +187,7 @@ impl<'a, F> AtomU32RangeMin<'a, F> where
         let depth = log2_up(m + 1);
         let mut table: Vec<_> = (0..depth)
             .into_par_iter()
-            .map(|_| vec![0u32; m])
+            .map(|_| (0..m).into_par_iter().map(|_| 0u32).collect::<Vec<_>>())
             .collect();
 
         let min_idx = |i: u32, j: u32| -> u32 {
