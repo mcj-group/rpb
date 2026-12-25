@@ -244,13 +244,16 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
         }
         #[cfg(not(feature = "rng_ind_safe"))]
         {
+            // Derive the base from exclusive storage before sharing the work.
+            let base = c.as_mut_ptr() as usize;
             offsets = (0..n_segs)
                 .into_par_iter()
                 .map(|i| {
                     let start = segs[i].s as usize;
                     let l = segs[i].l as usize;
+                    // SAFETY: Filtering preserves the disjoint sorted segments.
                     let ci = unsafe { from_raw_parts_mut(
-                        (c.as_ptr() as *mut (DefInt, DefInt)).add(start),
+                        (base as *mut (DefInt, DefInt)).add(start),
                         l
                     )};
 
@@ -300,13 +303,15 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
         }
         #[cfg(not(feature = "rng_ind_safe"))]
         {
+            let base = seg_outs.as_mut_ptr() as usize;
             let f = |i: usize| {
                 let start = segs[i].s as usize;
                 let l = segs[i].l as usize;
                 let o = offsets[i] as usize;
+                // SAFETY: The exclusive scan assigned this segment l slots.
                 unsafe {
                     split_segment(
-                        from_raw_parts_mut((seg_outs.as_ptr() as *mut Seg).add(o),l),
+                        from_raw_parts_mut((base as *mut Seg).add(o), l),
                         start as DefInt,
                         &write_rank,
                         &c[start..start+l]);
