@@ -69,17 +69,11 @@ pub fn hash64_cheap(mut x: u64) -> u64
 /// returns true if successful and false otherwise.
 #[inline(always)]
 pub fn write_min(a: &AtomicU32, b: u32) -> bool {
-    let mut c = a.load(Ordering::SeqCst);
-    while b < c {
-        match a.compare_exchange_weak(
-            c,
-            b,
-            Ordering::SeqCst,
-            Ordering::SeqCst
-        ) {
-            Ok(_) => { return true; },
-            Err(new) => c = new,
+    loop {
+        let c = a.load(Ordering::SeqCst);
+        if b >= c { return false; }
+        if a.compare_exchange_weak(c, b, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            return true;
         }
     }
-    false
 }
