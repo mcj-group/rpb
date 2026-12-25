@@ -145,56 +145,37 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
     });
     t.next("follow pointers");
 
-    // location in heads for each head in s
+    // Only head slots are read. Both representations use the same disjoint
+    // ranges instead of prefilling a location for every byte.
     #[cfg(feature = "sng_ind_atomic")]
-    let location_in_heads: Vec<DefAtomInt>
-        = (0..n).into_par_iter().map(|_| DefAtomInt::default()).collect();
+    type Location = DefAtomInt;
     #[cfg(not(feature = "sng_ind_atomic"))]
-    let mut location_in_heads = Box::<[DefInt]>::new_uninit_slice(n);
+    type Location = DefInt;
+
+    let mut location_in_heads = Box::<[Location]>::new_uninit_slice(n);
+    location_in_heads
+        .par_ind_chunks_mut(&heads)
+        .enumerate()
+        .for_each(|(i, chunk)| {
+            // pack_index emits strictly increasing positions.
+            chunk[0].write(Location::from(i as DefInt));
+        });
+    t.next("link heads");
 
     let mut pos = start;
     let mut ordered_blocks = Vec::with_capacity(heads.len());
-    #[cfg(feature = "sng_ind_atomic")]
-    {
-        let m = heads.len();
-        (0..m).into_par_iter().for_each(|i| {
-            location_in_heads[heads[i] as usize].store(i as DefInt, ORDER);
-        });
-        t.next("link heads");
-
-        // start at first block and follow next pointers
-        // putting each into ordered_blocks
-        for _ in 0..m {
-            let j = location_in_heads[pos].load(ORDER) as usize;
-            ordered_blocks.push(&blocks[j].0);
-            pos = blocks[j].1;
-        }
-        t.next("order heads");
+    for _ in 0..heads.len() {
+        assert!(head_flags[pos], "block points to a non-head position");
+        // SAFETY: Every flagged position was packed and initialized above.
+        let slot = unsafe { location_in_heads[pos].assume_init_ref() };
+        #[cfg(feature = "sng_ind_atomic")]
+        let j = slot.load(ORDER) as usize;
+        #[cfg(not(feature = "sng_ind_atomic"))]
+        let j = *slot as usize;
+        ordered_blocks.push(&blocks[j].0);
+        pos = blocks[j].1;
     }
-    #[cfg(not(feature = "sng_ind_atomic"))]
-    {
-        let m = heads.len();
-        // pack_index emits strictly increasing positions, so each chunk
-        // starts at a distinct head and contains at least one slot.
-        location_in_heads
-            .par_ind_chunks_mut(&heads)
-            .enumerate()
-            .for_each(|(i, chunk)| {
-                chunk[0].write(i as DefInt);
-            });
-        t.next("link heads");
-
-        // start at first block and follow next pointers
-        // putting each into ordered_blocks
-        for _ in 0..m {
-            assert!(head_flags[pos], "block points to a non-head position");
-            // SAFETY: Every flagged position was packed and initialized above.
-            let j = unsafe { location_in_heads[pos].assume_init() } as usize;
-            ordered_blocks.push(&blocks[j].0);
-            pos = blocks[j].1;
-        }
-        t.next("order heads");
-    }
+    t.next("order heads");
 
     // flatten ordered blocks into final string
     let mut res = vec![];
