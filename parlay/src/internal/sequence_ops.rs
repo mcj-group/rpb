@@ -64,28 +64,41 @@ pub fn reduce_serial<T, F>(arr: &[T], op: F) -> T where
     r
 }
 
-/// reduce array `arr` using a binary associative operator `op` in parallel
-pub fn reduce<T, F>(arr: &[T], op: F) -> T where
-    T: Default + Copy + Send + Sync,
-    F: Fn(T, T) -> T + Clone + Send + Sync,
+/// Reduce a nonempty indexed sequence, matching Parlay's block sizes.
+/// Starting from the first item preserves the leftmost winner on ties.
+pub fn reduce_by<T, G, F>(n: usize, get: G, op: F) -> T
+where
+    T: Copy + Send + Sync,
+    G: Fn(usize) -> T + Sync + Send,
+    F: Fn(T, T) -> T + Sync + Send,
 {
-    let n = arr.len();
+    assert!(n != 0);
     let block_size = _BLOCK_SIZE.max(4 * (n as f64).sqrt().ceil() as usize);
-    let l = num_blocks(n, block_size);
-    match l {
-        0 => T::default(),
-        1 => reduce_serial(arr, op),
-        _ => {
-            // break into blocks and calculate prefix sum of each block
-            let sums = tabulate_grained(l, 1, |i| {
-                let start = i * block_size;
-                reduce_serial(&arr[start..n.min(start + block_size)], op.clone())
-            });
+    let blocks = num_blocks(n, block_size);
+    let block = |i: usize| {
+        let start = i * block_size;
+        (start..n.min(start + block_size)).map(&get).reduce(&op).unwrap()
+    };
+    if blocks == 1 { return block(0); }
+    let sums = tabulate_grained(blocks, 1, block);
+    reduce_nonempty(&sums, op)
+}
 
-            // calculate prefix sum of the block sums
-            reduce(&sums, op)
-        },
-    }
+// Use a slice for recursive calls so the generator type stops changing.
+fn reduce_nonempty<T, F>(arr: &[T], op: F) -> T
+where
+    T: Copy + Send + Sync,
+    F: Fn(T, T) -> T + Sync + Send,
+{
+    reduce_by(arr.len(), |i| arr[i], op)
+}
+
+pub fn reduce<T, F>(arr: &[T], op: F) -> T
+where
+    T: Default + Copy + Send + Sync,
+    F: Fn(T, T) -> T + Sync + Send,
+{
+    if arr.is_empty() { T::default() } else { reduce_nonempty(arr, op) }
 }
 
 /// scan operation on `arr` using a binary associative operator `op` in serial

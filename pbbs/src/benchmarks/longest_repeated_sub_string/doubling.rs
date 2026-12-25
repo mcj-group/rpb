@@ -1,4 +1,4 @@
-use rayon::prelude::*;
+use parlay::internal::sequence_ops::reduce_by;
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -41,10 +41,9 @@ pub fn lrs(s: &[DefChar]) -> Result {
     let lcps = unsafe { lcp(s, &sa) };
     t.next("lcps");
 
-    let idx = (&lcps).into_par_iter().enumerate().reduce(
-        || (0, &0),
-        |a, b| if a.1 < b.1 { b } else { a }
-    ).0;
+    let idx = reduce_by(lcps.len(), |i| i, |a, b| {
+        if lcps[a] < lcps[b] { b } else { a }
+    });
     t.next("max_element");
 
     (

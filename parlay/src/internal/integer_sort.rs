@@ -254,14 +254,10 @@ pub fn integer_sort_<T, F>(
         return if num_buckets == 0 { vec![] } else { vec![0; num_buckets + 1] };
     }
     if bits == 0 {
-        bits = log2_up(
-            inp
-                .par_iter()
-                .map(|&k| get_key(k) as DefInt)
-                .max()
-                .unwrap() as usize
-            + 1
-            );
+        let max_key = crate::internal::sequence_ops::reduce_by(
+            inp.len(), |i| get_key(inp[i]) as usize, usize::max,
+        );
+        bits = log2_up(max_key + 1);
     }
     // SAFETY: The root reads inp, so neither working buffer needs initial values.
     unsafe { integer_sort_r::<false, _, _>(Some(inp), out, tmp, get_key, bits, num_buckets, 1.0) }
