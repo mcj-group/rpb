@@ -36,10 +36,19 @@ const RADIX: usize = 8;
 const MAX_BUCKETS: usize = 1 << RADIX;
 
 
+// Match Parlay's uninitialized_relocate_n for contiguous, copyable keys.
+fn copy_back<T: Copy + Send + Sync>(src: &[MaybeUninit<T>], dst: &mut [MaybeUninit<T>]) {
+    let chunk = (1024 * size_of::<usize>() / size_of::<T>().max(1)).max(1);
+    dst.par_chunks_mut(chunk)
+        .zip(src.par_chunks(chunk))
+        .with_gran(1)
+        .for_each(|(to, from)| to.copy_from_slice(from));
+}
+
 /// # Safety
 /// The slices must have equal lengths that fit in DefInt, and all slots
 /// in `inp` must be initialized on entry.
-unsafe fn seq_radix_sort_<T: Copy, F: Fn(T) -> DefInt>(
+unsafe fn seq_radix_sort_<T: Copy + Send + Sync, F: Fn(T) -> DefInt>(
     inp: &mut [MaybeUninit<T>],
     out: &mut [MaybeUninit<T>],
     g: &F,
@@ -75,12 +84,12 @@ unsafe fn seq_radix_sort_<T: Copy, F: Fn(T) -> DefInt>(
         swapped = !swapped;
     }
 
-    if swapped && inplace { inp.copy_from_slice(out); }
-    else if !swapped && !inplace { out.copy_from_slice(inp); }
+    if swapped && inplace { copy_back(out, inp); }
+    else if !swapped && !inplace { copy_back(inp, out); }
 }
 
 
-pub fn seq_radix_sort<T: Copy, F: Fn(T) -> DefInt>(
+pub fn seq_radix_sort<T: Copy + Send + Sync, F: Fn(T) -> DefInt>(
     inp: &[T],
     out: &mut [MaybeUninit<T>],
     tmp: &mut [MaybeUninit<T>],
@@ -154,7 +163,7 @@ unsafe fn integer_sort_r<const IN_PLACE: bool, T, F>(
         let (offsets, one_bucket) = count_sort_with_skip(
             inp, out, &get_bits, num_bkts, parallelism, IN_PLACE);
         if IN_PLACE && !one_bucket {
-            tmp.copy_from_slice(out);
+            copy_back(out, tmp);
         }
 
         if return_offsets {return offsets;} else {return vec![]};
