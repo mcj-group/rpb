@@ -34,7 +34,7 @@ use crate::{DefChar, DefInt, ORDER};
 use crate::DefAtomInt;
 use parlay::{delayed_tabulate, Timer};
 use parlay::random::Random;
-use parlay::primitives::{pack_index_by, flatten};
+use parlay::primitives::{pack_index, flatten};
 use parlay::internal::counting_sort::count_sort;
 use parlay::internal::sequence_ops::tabulate_grained;
 
@@ -88,13 +88,14 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
     // links that point to a head are set to their original position + n
     // the overall first character is made to be a head
     let r = Random::new(0);
-    let head_flags: Vec<_> = (0..n).into_par_iter().map(|_| AtomicBool::new(false)).collect();
+    let mut head_flags: Vec<bool> = (0..n).into_par_iter().map(|_| false).collect();
     let start = links[0].next.to_usize().unwrap();
     let tag = I::from(n).unwrap();
-    head_flags[start].store(true, ORDER);
+    head_flags[start] = true;
     links[0].next = links[0].next + tag;
 
     let base = links.as_mut_ptr() as usize;
+    let flags = head_flags.as_mut_ptr() as usize;
     (0..n / block_size + 2).into_par_iter()
         .with_gran(1000)
         .for_each(|i| {
@@ -106,13 +107,18 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
                 I::mark(&raw mut (*ptr).next, tag)
             };
             if old < tag {
-                head_flags[old.to_usize().unwrap()].store(true, ORDER);
+                // SAFETY: The untagged link is a position in 0..n. Only
+                // atomic accesses to the flags occur until marking joins.
+                unsafe {
+                    let flag = (flags as *mut bool).add(old.to_usize().unwrap());
+                    AtomicBool::from_ptr(flag).store(true, ORDER);
+                }
             }
         });
     t.next("set next");
 
     let mut heads: Vec<DefInt> = vec![];
-    pack_index_by(&head_flags, |f| f.load(ORDER), &mut heads);
+    pack_index(&head_flags, &mut heads);
     t.next("pack index");
 
     // map over each head and follow the list until reaching the next head
@@ -168,7 +174,7 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
     #[cfg(not(feature = "sng_ind_atomic"))]
     {
         let m = heads.len();
-        // pack_index_by emits strictly increasing positions, so each chunk
+        // pack_index emits strictly increasing positions, so each chunk
         // starts at a distinct head and contains at least one slot.
         location_in_heads
             .par_ind_chunks_mut(&heads)
@@ -181,7 +187,7 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
         // start at first block and follow next pointers
         // putting each into ordered_blocks
         for _ in 0..m {
-            assert!(head_flags[pos].load(ORDER), "block points to a non-head position");
+            assert!(head_flags[pos], "block points to a non-head position");
             // SAFETY: Every flagged position was packed and initialized above.
             let j = unsafe { location_in_heads[pos].assume_init() } as usize;
             ordered_blocks.push(&blocks[j].0);
