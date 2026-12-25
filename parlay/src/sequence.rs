@@ -73,7 +73,8 @@ impl<T, F: Fn(usize) -> T> Sequence for DelayedSequence<F> {
         self.len
     }
 
-    #[inline]
+    // Inline the key generator in both counting and scatter loops.
+    #[inline(always)]
     fn at(&self, i: usize) -> T {
         assert!(i < self.len);
         (self.f)(i)
