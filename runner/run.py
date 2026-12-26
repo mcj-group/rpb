@@ -64,7 +64,7 @@ class RunnerError(Exception):
 # parses the CLI args
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run RPB benchmarks.")
-    parser.add_argument("benchmark", help="benchmark name or 'all'")
+    parser.add_argument("benchmark", help="comma-separated benchmark names or 'all'")
     parser.add_argument(
         "-w",
         "--workers",
@@ -112,14 +112,17 @@ def load_config() -> dict:
         raise RunnerError("config.toml must contain benchmark configurations")
     return config
 
-# returns all benchmark names in the `run all` situation
 def select_benchmarks(requested: str, benchmarks: dict) -> list[str]:
     if requested == "all":
         return list(benchmarks)
-    if requested not in benchmarks:
-        available = ", ".join(benchmarks)
-        raise RunnerError(f"unknown benchmark {requested!r}; available: {available}, all")
-    return [requested]
+    names = requested.split(",")
+    for name in names:
+        if name not in benchmarks:
+            available = ", ".join(benchmarks)
+            raise RunnerError(f"unknown benchmark {name!r}; available: {available}, all")
+    if len(set(names)) != len(names):
+        raise RunnerError("duplicate benchmark names")
+    return names
 
 # verifies benchmark name and configs, and returns the input path
 def validate_benchmark(name: str, config: dict, use_small: bool) -> Path:
