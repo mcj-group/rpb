@@ -204,6 +204,8 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
     }
 }
 
+use crate::time_loop::diagnostics::{progress, PhaseTimer};
+
 pub trait StatefulSpecFor<T, F, S> {
     fn stateful_spec_for(
         &self,
@@ -211,6 +213,7 @@ pub trait StatefulSpecFor<T, F, S> {
         commit: F,
         state: S,
         granularity: usize,
+        timer: Option<PhaseTimer>,
     ) -> Result<usize, String>
     where
         T: Fn(usize, &mut S) -> bool + Send + Sync,
@@ -225,6 +228,7 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
         commit: F,
         _st: S,
         granularity: usize,
+        mut timer: Option<PhaseTimer>,
     ) -> Result<usize, String>
     where
         T: Fn(usize, &mut S)->bool + Send + Sync,
@@ -253,6 +257,7 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
         let mut state: Vec<_> = (0..max_round_size).into_par_iter()
             .map(|_| _st.clone()).collect();
 
+        if let Some(t) = &mut timer { t.next("initialization"); }
         // main loop:
         while number_done < e {
             if round > max_tries {
@@ -285,6 +290,7 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
                 keep.set_len(size);
             }
 
+            if let Some(t) = &mut timer { t.next("reserve"); }
             // commit
             (
                 &mut keep[..],
@@ -297,9 +303,15 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
                         if *ki { *ki = !commit(idxs[i] as usize, si); }
                     });
 
+            if let Some(t) = &mut timer { t.next("commit"); }
             // keep iterations that failed for next round
             parlay::primitives::pack(&idxs, &keep, &mut i_hold);
+            if let Some(t) = &mut timer { t.next("pack"); }
             number_keep = i_hold.len();
+            if timer.is_some() {
+                progress("round_size", size);
+                progress("round_retries", number_keep);
+            }
             number_done = number_done + size - number_keep;
 
             // adjust round size based on number of failed attempts
@@ -316,6 +328,11 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
             }
         }
 
+        if timer.is_some() {
+            progress("rounds", round);
+            progress("processed", total_processed);
+            progress("retries", total_processed - (e - s));
+        }
         Ok(total_processed)
     }
 }

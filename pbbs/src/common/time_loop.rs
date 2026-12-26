@@ -28,6 +28,9 @@ use std::time::Duration;
 
 use parlay::Timer;
 
+#[path = "perf_control.rs"]
+mod perf_control;
+
 #[allow(dead_code)]
 #[path = "diagnostics.rs"]
 pub(crate) mod diagnostics;
@@ -72,6 +75,7 @@ pub fn time_loop_with_setup<I, R>(
     }
     t.reset();
 
+    let mut perf = perf_control::PerfControl::connect();
     ot.start();
     for _iteration in 0..rounds {
         drop(result.take());
@@ -80,6 +84,7 @@ pub fn time_loop_with_setup<I, R>(
         #[cfg(feature = "sched-stats")]
         drop(rayon::sched_stats::snapshot_and_reset());
 
+        if let Some(p) = &mut perf { p.command(b"enable\n"); }
         let mut measure = || {
             t.start();
             let current = runf(&mut input);
@@ -92,6 +97,7 @@ pub fn time_loop_with_setup<I, R>(
         #[cfg(not(feature = "sched-stats"))]
         let (current, elapsed) = measure();
 
+        if let Some(p) = &mut perf { p.command(b"disable\n"); }
         // Capture before printing or cleanup, with all instrumentation calls
         // outside the wall timer. The automatic exit snapshot remains separate.
         #[cfg(feature = "sched-stats")]
