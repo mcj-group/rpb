@@ -29,6 +29,7 @@ use rayon::prelude::*;
 
 use crate::{DefIntS, DefInt};
 use crate::graph::EdgeArray;
+use crate::time_loop::diagnostics::PhaseTimer;
 
 #[path="../../common/spec_for.rs"] mod spec_for;
 use spec_for::{Reservation, StatefulSpecFor};
@@ -48,6 +49,7 @@ struct SFState<'a> {
 }
 
 pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
+    let timer = PhaseTimer::new();
     let m = ea.non_zeros;
     let n = ea.num_rows;
 
@@ -84,8 +86,11 @@ pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
         commit,
         SFState { u: 0, v: 0, edges: ea, reservations: &rs, uf: &uf },
         100,
-        None,
+        Some(timer),
     ).expect("failed speculative for");
 
-    parlay::primitives::filter_map(&rs, Reservation::reserved, Reservation::get)
+    let mut filter_timer = PhaseTimer::new();
+    let forest = parlay::primitives::filter_map(&rs, Reservation::reserved, Reservation::get);
+    filter_timer.next("filter_map");
+    forest
 }

@@ -65,8 +65,18 @@ pub fn remove_duplicates<T>(inp: &[T], res: &mut Vec<T>)
 where
     T: PrimInt + Default + Send + Sync,
 {
+    remove_duplicates_with_phases(inp, res, |_| {})
+}
+
+pub fn remove_duplicates_with_phases<T>(
+    inp: &[T], res: &mut Vec<T>,
+    phase: impl FnMut(&'static str),
+)
+where
+    T: PrimInt + Default + Send + Sync,
+{
     let helper = DedupHelper { _p: PhantomData };
-    collect_reduce_sparse(inp, helper, res);
+    collect_reduce_sparse_with_phases(inp, helper, res, phase);
 }
 
 #[derive(Clone, Copy)]
@@ -123,8 +133,20 @@ pub fn histogram_by_index<T, K>(
     T: PrimInt + Default + Send + Sync + 'static,
     K: PrimInt + Default + Send + Sync + 'static,
 {
+    histogram_by_index_with_phases::<T, K>(inp, num_buckets, res, |_| {})
+}
+
+pub fn histogram_by_index_with_phases<T, K>(
+    inp: &[T],
+    num_buckets: usize,
+    res: &mut Vec<T>,
+    phase: impl FnMut(&'static str),
+) where
+    T: PrimInt + Default + Send + Sync + 'static,
+    K: PrimInt + Default + Send + Sync + 'static,
+{
     let helper = HistHelper::<T, K>::new();
-    collect_reduce(inp, helper, num_buckets, res);
+    collect_reduce_with_phases(inp, helper, num_buckets, res, phase);
 }
 
 

@@ -35,7 +35,6 @@ use enhanced_rayon::prelude::*;
 use crate::{DefInt, DefChar, ORDER};
 use parlay::internal::sample_sort_inplace;
 use parlay::internal::sequence_ops::scan_inplace;
-use parlay::Timer;
 
 
 #[derive(Clone, Copy)]
@@ -188,18 +187,22 @@ fn pack_prefixes(ss: &[DefChar]) -> (Vec<u128>, DefInt) {
 
 #[allow(dead_code)]
 pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
-    let mut t = Timer::new("sa"); //t.start();
+    suffix_array_with_phases(ss, |_| {})
+}
+
+// LRS and BW use the untimed entry point to avoid nested measurements.
+pub fn suffix_array_with_phases(ss: &[DefChar], mut phase: impl FnMut(&'static str)) -> Vec<DefInt> {
     let n = ss.len();
 
-    if n == 0 { return Vec::new(); }
+    if n == 0 { phase("pack_prefixes"); return Vec::new(); }
     // Both the suffix positions and the one-based ranks must fit in DefInt.
     assert!(n <= DefInt::MAX as usize);
     let (mut cl, nchars) = pack_prefixes(ss);
-    t.next("copy into 128bit int");
+    phase("pack_prefixes");
 
     // sort based on packed words
     sample_sort_inplace(&mut cl, |a, b| a < b, false);
-    t.next("sort");
+    phase("sort_prefixes");
 
     // identify segments of equal values
     let mut ranks = Vec::<DefInt>::with_capacity(n);
@@ -210,7 +213,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
     // SAFETY: The joined scatter initialized all n slots.
     unsafe { ranks.set_len(n); }
     drop(cl);
-    t.next("split top");
+    phase("split_top");
 
     let mut round = 0;
     let mut n_keys = n;
@@ -224,8 +227,8 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
         // only keep segments that are longer than 1 (otherwise already sorted)
         let segs = parlay::primitives::filter(&seg_outs[..n_keys], is_seg);
         let n_segs = segs.len();
+        phase("filter_segments");
         if n_segs == 0 { break; }
-        t.next("filter and scan");
 
         let mut offsets: Vec<DefInt>;
 
@@ -277,7 +280,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
                     l as DefInt
                 }).collect();
         }
-        t.next("sort");
+        phase("sort_segments");
 
         // starting offset for each segment
         n_keys = scan_inplace(&mut offsets, false, |a, b| a+b) as usize;
@@ -326,7 +329,7 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
             };
             (0..n_segs).into_par_iter().with_gran(100).for_each(f);
         }
-        t.next("split");
+        phase("split_segments");
 
         offset *= 2;
     }
@@ -336,6 +339,6 @@ pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
         .zip(c.par_iter())
         .for_each(|(q, ci)| *q = ci.1);
 
-    t.next("rank update");
+    phase("rank_update");
     ranks
 }

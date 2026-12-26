@@ -29,5 +29,6 @@ where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
-    parlay::internal::sample_sorted(inp, cmp, stable)
+    let mut timer = crate::time_loop::diagnostics::PhaseTimer::new();
+    parlay::internal::sample_sorted_with_phases(inp, cmp, stable, |label| timer.next(label))
 }

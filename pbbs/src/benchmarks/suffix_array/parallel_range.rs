@@ -28,5 +28,6 @@ use crate::suffix_array;
 use crate::DefChar;
 
 pub fn suffix_array(s: &[DefChar]) -> Vec<crate::DefInt> {
-    suffix_array::suffix_array(s)
+    let mut timer = crate::time_loop::diagnostics::PhaseTimer::new();
+    suffix_array::suffix_array_with_phases(s, |label| timer.next(label))
 }

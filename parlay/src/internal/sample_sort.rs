@@ -141,9 +141,20 @@ where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
+    sample_sorted_with_phases(inp, less, stable, |_| {})
+}
+
+pub fn sample_sorted_with_phases<T, F>(
+    inp: &(impl Sequence<Item = T> + Sync + ?Sized), less: F, stable: bool,
+    phase: impl FnMut(&'static str),
+) -> Vec<T>
+where
+    T: Copy + Send + Sync,
+    F: Fn(T, T) -> bool + Copy + Send + Sync,
+{
     let n = inp.len();
     let mut out = Vec::with_capacity(n);
-    sample_sort_dispatch(Buffers::Separate(inp, &mut out.spare_capacity_mut()[..n]), less, stable);
+    sample_sort_dispatch(Buffers::Separate(inp, &mut out.spare_capacity_mut()[..n]), less, stable, phase);
     // SAFETY: Either the small-input copy or the transpose filled all slots.
     unsafe { out.set_len(n); }
     out
@@ -159,7 +170,7 @@ where
     assert_eq!(inp.len(), out.len());
     // SAFETY: The sort never replaces an initialized slot with uninitialized data.
     let dest = unsafe { as_uninit_slice_mut(out) };
-    sample_sort_dispatch(Buffers::Separate(inp, dest), less, stable);
+    sample_sort_dispatch(Buffers::Separate(inp, dest), less, stable, |_| {});
 }
 
 pub fn sample_sort_inplace<T, F>(arr: &mut [T], less: F, stable: bool)
@@ -169,7 +180,7 @@ where
 {
     if stable {
         // Shuffling the sample would change the order of equal elements.
-        sample_sort_dispatch(Buffers::<T>::InPlace(arr), less, true);
+        sample_sort_dispatch(Buffers::<T>::InPlace(arr), less, true, |_| {});
     } else if arr.len() < u32::MAX as usize {
         sample_sort_inplace_::<u32, _, _>(arr, less);
     } else {
@@ -265,20 +276,22 @@ fn block_layout<T>(n: usize) -> (usize, usize, usize) {
 
 fn sample_sort_dispatch<T, F>(
     buffers: Buffers<'_, T, impl Sequence<Item = T> + Sync + ?Sized>, less: F, stable: bool,
+    phase: impl FnMut(&'static str),
 )
 where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
     if buffers.len() < u32::MAX as usize {
-        sample_sort_::<u32, _, _>(buffers, less, stable);
+        sample_sort_::<u32, _, _>(buffers, less, stable, phase);
     } else {
-        sample_sort_::<usize, _, _>(buffers, less, stable);
+        sample_sort_::<usize, _, _>(buffers, less, stable, phase);
     }
 }
 
 fn sample_sort_<C, T, F>(
     buffers: Buffers<'_, T, impl Sequence<Item = T> + Sync + ?Sized>, less: F, stable: bool,
+    mut phase: impl FnMut(&'static str),
 )
 where
     C: PrimInt + Default + Send + Sync,
@@ -292,6 +305,7 @@ where
             Buffers::Separate(src, dest) => copy_block(src, 0, dest),
         };
         seq_sort_inplace(out, less, stable);
+        phase("sequential_sort");
     } else {
         let (num_blocks, block_size, num_buckets) = block_layout::<T>(n);
         let sample_set_size = num_buckets * OVER_SAMPLE;
@@ -307,6 +321,7 @@ where
             .into_par_iter()
             .map(|i| sample_set[i * OVER_SAMPLE])
             .collect();
+        phase("sample_pivots");
 
         // As in Parlay, copy each block just before sorting and counting it.
         let mut tmp = Vec::<T>::with_capacity(n);
@@ -330,6 +345,7 @@ where
             counts.set_len(m);
         }
         counts.push(C::zero());
+        phase("sort_blocks");
 
         // move data from blocks to buckets
         let mut bucket_offsets = Vec::<usize>::new();
@@ -345,6 +361,7 @@ where
 
         // SAFETY: The scanned bucket ranges cover 0..n and all workers joined.
         let out = unsafe { out.assume_init_mut() };
+        phase("transpose_buckets");
 
         // sort within each bucket
         out
@@ -356,5 +373,6 @@ where
                     seq_sort_inplace(out, less, stable);
                 }
             });
+        phase("sort_buckets");
     }
 }

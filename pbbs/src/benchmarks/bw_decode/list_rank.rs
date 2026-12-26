@@ -32,7 +32,8 @@ use enhanced_rayon::prelude::*;
 use crate::{DefChar, DefInt, ORDER};
 #[cfg(feature = "sng_ind_atomic")]
 use crate::DefAtomInt;
-use parlay::{delayed_tabulate, Timer};
+use parlay::delayed_tabulate;
+use crate::time_loop::diagnostics::PhaseTimer;
 use parlay::random::Random;
 use parlay::primitives::{pack_index, flatten};
 use parlay::internal::counting_sort::count_sort;
@@ -64,8 +65,7 @@ link_index!(u32, AtomicU32);
 link_index!(usize, AtomicUsize);
 
 fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
-    let mut t = Timer::new("bw");
-    // t.start();
+    let mut t = PhaseTimer::new();
     let n = s.len();
 
     #[derive(Clone, Copy)]
@@ -78,7 +78,7 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
     assert!(!skipped);
     // SAFETY: The completed scatter initialized all n links.
     unsafe { links.set_len(n); }
-    t.next("count sort");
+    t.next("count_sort");
 
     // break lists into blocks
     let block_size = 5000;
@@ -115,11 +115,11 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
                 }
             }
         });
-    t.next("set next");
+    t.next("set_next");
 
     let mut heads: Vec<DefInt> = vec![];
     pack_index(&head_flags, &mut heads);
-    t.next("pack index");
+    t.next("pack_index");
 
     // map over each head and follow the list until reaching the next head
     // as following the list, add characters to a buffer
@@ -143,7 +143,7 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
         let trimmed: Vec<_> = buffer.par_iter().cloned().collect();
         (trimmed, pos % n)
     });
-    t.next("follow pointers");
+    t.next("follow_pointers");
 
     // Only head slots are read. Both representations use the same disjoint
     // ranges instead of prefilling a location for every byte.
@@ -160,7 +160,7 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
             // pack_index emits strictly increasing positions.
             chunk[0].write(Location::from(i as DefInt));
         });
-    t.next("link heads");
+    t.next("link_heads");
 
     let mut pos = start;
     let mut ordered_blocks = Vec::with_capacity(heads.len());
@@ -175,15 +175,16 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
         ordered_blocks.push(&blocks[j].0);
         pos = blocks[j].1;
     }
-    t.next("order heads");
+    t.next("order_heads");
 
     // flatten ordered blocks into final string
     let mut res = vec![];
     flatten(&ordered_blocks, &mut res);
     t.next("flatten");
 
-    // drop the first character, which is a null character
+    // The decoded sentinel is the final byte.
     res.pop().unwrap();
+    t.next("remove_sentinel");
     res
 }
 
