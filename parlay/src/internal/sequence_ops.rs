@@ -27,6 +27,15 @@
 use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
 
+pub fn copy_chunks<T: Copy + Send + Sync>(src: &[T], dst: &mut [T]) {
+    assert_eq!(src.len(), dst.len());
+    let chunk = (1024 * std::mem::size_of::<usize>() / std::mem::size_of::<T>().max(1)).max(1);
+    dst.par_chunks_mut(chunk)
+        .zip(src.par_chunks(chunk))
+        .with_gran(1)
+        .for_each(|(to, from)| to.copy_from_slice(from));
+}
+
 /// Generate one value per task index with explicit loop granularity.
 pub fn tabulate_grained<T, F>(n: usize, grain: usize, f: F) -> Vec<T>
 where

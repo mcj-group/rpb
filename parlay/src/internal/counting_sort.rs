@@ -78,31 +78,25 @@ unsafe fn seq_write_<T: Copy, F: ToPrimitive>(
     }
 }
 
-// Both scratch slices have one entry per bucket. The caller zeroes starts.
 pub(crate) fn seq_count_sort_<T: Copy, F: ToPrimitive>(
     inp: &(impl Sequence<Item = T> + ?Sized),
     out: &mut [MaybeUninit<T>],
     keys: &(impl Sequence<Item = F> + ?Sized),
-    starts: &mut [DefInt],
-    ends: &mut [DefInt],
+    offsets: &mut [DefInt],
 ) {
     let n = out.len();
-    assert_eq!(starts.len(), ends.len());
-    seq_count_(keys, 0..n, starts);
+    let mut remaining = vec![0; offsets.len()];
+    seq_count_(keys, 0..n, &mut remaining);
     let mut sum = 0;
-    for (start, end) in starts.iter_mut().zip(ends.iter_mut()) {
-        let count = *start;
-        *start = sum;
+    for (end, count) in offsets.iter_mut().zip(&remaining) {
         sum += count;
         *end = sum;
     }
-
-    // Fill downwards in reverse input order to keep the radix pass stable.
     for i in (0..n).rev() {
         let k = keys.at(i).to_usize().unwrap();
-        assert!(ends[k] > starts[k], "{}", KEY_CHANGED);
-        ends[k] -= 1;
-        out[ends[k] as usize].write(inp.at(i));
+        remaining[k] = remaining[k].checked_sub(1).expect(KEY_CHANGED);
+        offsets[k] -= 1;
+        out[offsets[k] as usize].write(inp.at(i));
     }
 }
 
@@ -117,8 +111,7 @@ pub fn seq_count_sort<T: Copy, F: ToPrimitive>(
     assert_eq!(keys.len(), n);
     assert!(n <= DefInt::MAX as usize);
     let mut offsets = vec![0; num_buckets + 1];
-    let mut ends = vec![0; num_buckets];
-    seq_count_sort_(inp, out, keys, &mut offsets[..num_buckets], &mut ends);
+    seq_count_sort_(inp, out, keys, &mut offsets[..num_buckets]);
     offsets[num_buckets] = n as DefInt;
     offsets
 }
@@ -148,8 +141,6 @@ pub(super) fn count_sort_with_skip<T, F>(
     }
 
     let block_size = n.div_ceil(num_blocks);
-    // Rounding up block_size can leave fewer chunks than requested.
-    let num_blocks = n.div_ceil(block_size);
     let m = num_blocks.checked_mul(num_buckets).unwrap();
     let mut counts = Vec::<DefInt>::with_capacity(m);
 
@@ -158,7 +149,7 @@ pub(super) fn count_sort_with_skip<T, F>(
         .enumerate()
         .with_gran(1)
         .for_each(|(block, row)| {
-            let start = block * block_size;
+            let start = (block * block_size).min(n);
             // Count locally to avoid false sharing between adjacent rows.
             let mut local = vec![0; num_buckets];
             seq_count_(keys, start..n.min(start + block_size), &mut local);
@@ -222,7 +213,7 @@ pub(super) fn count_sort_with_skip<T, F>(
         .enumerate()
         .with_gran(1)
         .for_each(|(block, (offsets, row))| {
-            let start = block * block_size;
+            let start = (block * block_size).min(n);
             let range = start..n.min(start + block_size);
             // SAFETY: Prefix sums give each (block, bucket) a disjoint
             // range in out, sized by the corresponding entry in row.

@@ -38,14 +38,7 @@ const MAX_BUCKETS: usize = 1 << RADIX;
 fn ignore_phase(_: &'static str) {}
 
 
-// Match Parlay's uninitialized_relocate_n for contiguous, copyable keys.
-fn copy_back<T: Copy + Send + Sync>(src: &[MaybeUninit<T>], dst: &mut [MaybeUninit<T>]) {
-    let chunk = (1024 * size_of::<usize>() / size_of::<T>().max(1)).max(1);
-    dst.par_chunks_mut(chunk)
-        .zip(src.par_chunks(chunk))
-        .with_gran(1)
-        .for_each(|(to, from)| to.copy_from_slice(from));
-}
+use crate::internal::sequence_ops::copy_chunks;
 
 /// # Safety
 /// The slices must have equal lengths that fit in DefInt, and all slots
@@ -64,7 +57,6 @@ unsafe fn seq_radix_sort_<T: Copy + Send + Sync, F: Fn(T) -> DefInt>(
     let mut bits = bits;
     while bits > 0 {
         let mut counts = [0; MAX_BUCKETS];
-        let mut ends = [0; MAX_BUCKETS];
         let round_bits = RADIX.min(bits);
         let num_buckets = 1 << round_bits;
         let mask = num_buckets - 1;
@@ -79,15 +71,15 @@ unsafe fn seq_radix_sort_<T: Copy + Send + Sync, F: Fn(T) -> DefInt>(
         let src = unsafe { src.assume_init_ref() };
         let keys = delayed_tabulate(n, |i| (g(src[i]) >> bit_offset) & mask);
         let buckets = num_buckets as usize;
-        seq_count_sort_(src, dst, &keys, &mut counts[..buckets], &mut ends[..buckets]);
+        seq_count_sort_(src, dst, &keys, &mut counts[..buckets]);
 
         bits = bits - round_bits;
         bit_offset = bit_offset + round_bits;
         swapped = !swapped;
     }
 
-    if swapped && inplace { copy_back(out, inp); }
-    else if !swapped && !inplace { copy_back(inp, out); }
+    if swapped && inplace { copy_chunks(out, inp); }
+    else if !swapped && !inplace { copy_chunks(inp, out); }
 }
 
 
@@ -152,7 +144,7 @@ unsafe fn integer_sort_r<const IN_PLACE: bool, T, F>(
         if let Some(src) = original {
             seq_radix_sort(src, out, tmp, g, key_bits);
         } else if !IN_PLACE && key_bits.div_ceil(RADIX) % 2 == 1 {
-            copy_back(tmp, out);
+            copy_chunks(tmp, out);
             unsafe { seq_radix_sort_(out, tmp, g, key_bits, true); }
         } else {
             // SAFETY: With no original input, tmp is initialized on entry.
@@ -170,7 +162,7 @@ unsafe fn integer_sort_r<const IN_PLACE: bool, T, F>(
         let (offsets, one_bucket) = count_sort_with_skip(
             inp, out, &get_bits, num_bkts, parallelism, IN_PLACE);
         if IN_PLACE && !one_bucket {
-            copy_back(out, tmp);
+            copy_chunks(out, tmp);
         }
 
         phase("count_sort");

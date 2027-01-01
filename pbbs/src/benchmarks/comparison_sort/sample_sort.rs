@@ -26,6 +26,7 @@
 
 use enhanced_rayon::prelude::*;
 use parlay::internal::{counting_sort::count_sort, sequence_ops::tabulate_grained};
+use parlay::internal::sequence_ops::copy_chunks;
 use parlay::utilities::{hash64, log2_up};
 use rayon::prelude::*;
 use std::cmp::Ordering;
@@ -77,7 +78,7 @@ fn sort_level<T, F>(
     };
     if n <= 1024 || level > 2 {
         if let Some(src) = input {
-            out.copy_from_slice(src);
+            copy_chunks(src, out);
         }
         if stable {
             out.sort_by(compare);
@@ -130,7 +131,7 @@ fn sort_level<T, F>(
             if i == 0 || i == buckets - 1 || less(pivots[i - 1], pivots[i]) {
                 sort_level(Some(src), chunk, less, stable, level + 1, ignore_phase);
             } else {
-                chunk.copy_from_slice(src);
+                copy_chunks(src, chunk);
             }
         });
     phase("sort_buckets");
