@@ -60,7 +60,7 @@ pub fn topology_from_triangles(
             if i < n {
                 Vertex::new(tris.p[i], i)
             } else {
-                Vertex::new(Point2d::default(), i)
+                Vertex::new(Point2d::default(), 0)
             }
         })
         .collect();

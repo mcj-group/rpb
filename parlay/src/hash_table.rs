@@ -74,6 +74,13 @@ pub struct HashTable<H: HashHelper> {
     slots: Vec<AtomicPtr<H::Entry>>,
 }
 
+impl<H: HashHelper> Clone for HashTable<H> {
+    fn clone(&self) -> Self {
+        let slots = self.slots.par_iter().map(|slot| AtomicPtr::new(slot.load(SeqCst))).collect();
+        Self { slots }
+    }
+}
+
 impl<H: HashHelper> HashTable<H> {
     pub fn new(size: usize, load: f64) -> Self {
         let m = (size as f64 * load) as usize + 100;

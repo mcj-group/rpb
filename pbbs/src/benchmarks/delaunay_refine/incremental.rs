@@ -303,6 +303,7 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
     assert!(total_vertices <= i32::MAX as usize);
     let total_triangles = m + 2 * extra_vertices;
 
+    let mut vs = vec![VertexPtr::default(); extra_vertices];
     let (mut triangles, mut vertices) = topology_from_triangles(tris, extra_vertices);
     t.next("from_triangles");
 
@@ -314,14 +315,12 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
     (m..total_triangles).into_par_iter().for_each(|i| unsafe {
         (*tri_base.at(i).0).id = i;
     });
-    let mut vs: Vec<_> = (0..extra_vertices)
-        .into_par_iter()
-        .map(|i| unsafe {
-            let v = vtx_base.at(n + i);
-            (*v.0).t = tri_base.at(m + 2 * i);
-            v
-        })
-        .collect();
+    vs.par_iter_mut().enumerate().for_each(|(i, slot)| unsafe {
+        let v = vtx_base.at(n + i);
+        *v.0 = Vertex::new(P::default(), n + i);
+        (*v.0).t = tri_base.at(m + 2 * i);
+        *slot = v;
+    });
     t.next("initializing");
 
     let mut num_points = n;
@@ -378,7 +377,7 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
             });
 
         // the new empty work queue
-        work_q = TriangleTable::new(num_bad, 1.5);
+        work_q = TriangleTable::new(num_bad, 1.5).clone();
 
         // SAFETY: Each round takes a fresh range of the fixed vertex allocation.
         // Retry packing in earlier rounds only touched entries below offset.
@@ -413,17 +412,12 @@ fn refine_internal(tris: &Triangles<P>, dest: &mut Triangles<P>) {
     let mut is: Vec<usize> = vec![];
     pack_index(&flag, &mut is);
     let n0 = is.len();
-    let rp: Vec<_> = (0..n0)
-        .into_par_iter()
-        .map(|i| {
-            // SAFETY: pack_index emits each retained vertex exactly once.
-            unsafe {
-                let v = vtx_base.at(is[i]);
-                (*v.0).id = i as i32;
-                (*v.0).pt
-            }
-        })
-        .collect();
+    let mut rp = vec![P::default(); n0];
+    rp.par_iter_mut().enumerate().for_each(|(i, point)| unsafe {
+        let v = vtx_base.at(is[i]);
+        (*v.0).id = i as i32;
+        *point = (*v.0).pt;
+    });
     progress("total_points", n0);
 
     // Reuse the index vector binding so the previous allocation is released.
