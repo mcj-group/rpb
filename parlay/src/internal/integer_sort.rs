@@ -101,8 +101,7 @@ pub fn seq_radix_sort<T: Copy + Send + Sync, F: Fn(T) -> DefInt>(
     assert_eq!(inp.len(), out.len());
     assert_eq!(inp.len(), tmp.len());
     assert!(inp.len() <= DefInt::MAX as usize);
-    // Start in the buffer that puts the last pass in out.
-    let inplace = key_bits.div_ceil(RADIX) % 2 == 0;
+    let inplace = key_bits.div_ceil(RADIX) % 2 == 1;
     let (src, dst) = if inplace { (out, tmp) } else { (tmp, out) };
     src.write_copy_of_slice(inp);
     // SAFETY: The copy above initialized every slot in src.
@@ -152,6 +151,9 @@ unsafe fn integer_sort_r<const IN_PLACE: bool, T, F>(
     else if (n < 1 << 17 || parallelism < 0.0001) && !return_offsets {
         if let Some(src) = original {
             seq_radix_sort(src, out, tmp, g, key_bits);
+        } else if !IN_PLACE && key_bits.div_ceil(RADIX) % 2 == 1 {
+            copy_back(tmp, out);
+            unsafe { seq_radix_sort_(out, tmp, g, key_bits, true); }
         } else {
             // SAFETY: With no original input, tmp is initialized on entry.
             unsafe { seq_radix_sort_(tmp, out, g, key_bits, IN_PLACE); }
@@ -326,4 +328,25 @@ pub fn integer_sort_with_phases<T, F>(
     );
     // SAFETY: The out-of-place sort initialized all n output slots.
     unsafe { out.set_len(n); }
+}
+
+#[cfg(test)]
+mod radix_tests {
+    use super::*;
+
+    #[test]
+    fn buffer_roles_across_recursive_passes() {
+        for n in [17, 131071, 131072, 262144] {
+            for bits in [8, 9, 16, 17, 24, 25, 32] {
+                let keys: Vec<u32> = (0..n).map(|i: u32| {
+                    ((i % 2) << 24 | (i / 2 % 256) << 16 | (i * 37 & 65535)) >> (32 - bits)
+                }).collect();
+                let mut expected = keys.clone();
+                expected.sort_unstable();
+                let mut out = Vec::new();
+                integer_sort(&keys, &|k| k, bits, &mut out);
+                assert_eq!(out, expected, "n={n}, bits={bits}");
+            }
+        }
+    }
 }
