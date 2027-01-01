@@ -132,7 +132,7 @@ unsafe fn split_segment_top(
     (initial_segments(&names), c)
 }
 
-fn pack_prefixes(ss: &[impl Copy + Into<u32> + Sync]) -> (Vec<u128>, DefInt) {
+fn encode_alphabet(ss: &[impl Copy + Into<u32> + Sync]) -> (Vec<u8>, DefInt) {
     let n = ss.len();
     // Repeated bytes can mark the same flag. Only read the alphabet after the join.
     let present = [const { AtomicU32::new(0) }; 256];
@@ -150,37 +150,28 @@ fn pack_prefixes(ss: &[impl Copy + Into<u32> + Sync]) -> (Vec<u128>, DefInt) {
         &present, &mut flags, 1, false, |a, b| a + b,
     );
 
-    // Reserve 96 bits for characters and 32 for the suffix position.
-    let nchars = (96.0 / (m as f64).log2()).floor() as usize;
-    let padded = (0..n + nchars - 1).into_par_iter();
-    let rank = |i: usize| if i < n { flags[ss[i].into() as usize] } else { 0 };
+    assert!(m <= 256, "suffix array supports at most 255 distinct bytes");
+    let padded = (0..n + 95).into_par_iter()
+        .map(|i| if i < n { flags[ss[i].into() as usize] as u8 } else { 0 })
+        .collect();
+    (padded, m)
+}
 
-    // Keep the base narrow and the digit loop separate from the parallel iterator.
-    #[inline(never)]
-    fn window_key<T: Copy + Into<u128>>(window: &[T], base: DefInt) -> u128 {
-        let mut key = window[0].into();
-        for &digit in &window[1..] {
-            key = key * u128::from(base) + digit.into();
-        }
-        key
+#[inline(never)]
+fn window_key(window: &[u8], base: DefInt) -> u128 {
+    let mut key = u128::from(window[0]);
+    for &digit in &window[1..] {
+        key = key * u128::from(base) + u128::from(digit);
     }
+    key
+}
 
-    fn pack<T: Copy + Sync + Into<u128>>(s: &[T], n: usize, m: DefInt, nchars: usize) -> Vec<u128> {
-        (0..n).into_par_iter().map(|i| {
-            let key = window_key(&s[i..i + nchars], m);
-            (key << 32) + i as u128
-        }).collect()
-    }
-
-    // Keep byte-sized ranks unless all 256 byte values occur.
-    let keys = if m <= 256 {
-        let s: Vec<_> = padded.map(|i| rank(i) as u8).collect();
-        pack(&s, n, m, nchars)
-    } else {
-        let s: Vec<_> = padded.map(|i| rank(i) as u16).collect();
-        pack(&s, n, m, nchars)
-    };
-    (keys, nchars as DefInt)
+#[inline(never)]
+fn pack(s: &[u8], n: usize, m: DefInt, nchars: usize) -> Vec<u128> {
+    (0..n).into_par_iter().map(|i| {
+        let key = window_key(&s[i..i + nchars], m);
+        (key << 32) + i as u128
+    }).collect()
 }
 
 #[allow(dead_code)]
@@ -195,7 +186,9 @@ pub fn suffix_array_with_phases(ss: &[impl Copy + Into<u32> + Sync], mut phase: 
     if n == 0 { phase("pack_prefixes"); return Vec::new(); }
     // Both the suffix positions and the one-based ranks must fit in DefInt.
     assert!(n <= DefInt::MAX as usize);
-    let (mut cl, nchars) = pack_prefixes(ss);
+    let (s, m) = encode_alphabet(ss);
+    let nchars = (96.0 / (m as f64).log2()).floor() as usize;
+    let mut cl = pack(&s, n, m, nchars);
     phase("pack_prefixes");
 
     // sort based on packed words
@@ -215,7 +208,7 @@ pub fn suffix_array_with_phases(ss: &[impl Copy + Into<u32> + Sync], mut phase: 
 
     let mut round = 0;
     let mut n_keys = n;
-    let mut offset = nchars;
+    let mut offset = nchars as DefInt;
 
     loop {
         if round > 40 { panic!("SA: too many rounds!"); }
