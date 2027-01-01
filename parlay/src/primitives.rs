@@ -164,27 +164,22 @@ where
     F: Fn(&A) -> T + Send + Sync,
 {
     let n = input.len();
-    let mut flags = Vec::<bool>::with_capacity(n);
     let blocks = num_blocks(n, _BLOCK_SIZE);
-    let mut sums = Vec::<usize>::with_capacity(blocks);
-    flags.spare_capacity_mut()[..n].par_chunks_mut(_BLOCK_SIZE)
+    let mut sums: Vec<_> = (0..blocks).into_par_iter().map(|_| 0usize).collect();
+    let mut flags: Vec<_> = (0..n).into_par_iter().map(|_| false).collect();
+    flags.par_chunks_mut(_BLOCK_SIZE)
         .zip(input.par_chunks(_BLOCK_SIZE))
-        .zip(sums.spare_capacity_mut()[..blocks].par_iter_mut())
+        .zip(sums.par_iter_mut())
         .with_gran(1)
         .for_each(|((flags, block), sum)| {
             let mut count = 0;
             for (slot, item) in flags.iter_mut().zip(block) {
                 let keep = predicate(item);
-                slot.write(keep);
+                *slot = keep;
                 count += keep as usize;
             }
-            sum.write(count);
+            *sum = count;
         });
-    // SAFETY: Every input item has a flag and every block wrote one total.
-    unsafe {
-        flags.set_len(n);
-        sums.set_len(blocks);
-    }
     let mut out = Vec::new();
     pack_from_counts(|i| map(&input[i]), &flags, |&flag| flag, sums, &mut out);
     out
