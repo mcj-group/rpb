@@ -188,12 +188,13 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
             number_done = number_done + size - number_keep;
 
             // adjust round size based on the number of failed attempts
-            if (number_keep as f32 / size as f32) > 0.2 {
+            let retry_ratio = f64::from(number_keep as f32 / size as f32);
+            if retry_ratio > 0.2 {
                 current_round_size = max(
                     current_round_size / 2,
                     max(max_round_size/64 + 1, number_keep)
                 );
-            } else if (number_keep as f32 / size as f32) < 0.1 {
+            } else if retry_ratio < 0.1 {
                 current_round_size = min(
                     current_round_size * 2,
                     max_round_size
@@ -315,12 +316,13 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
             number_done = number_done + size - number_keep;
 
             // adjust round size based on number of failed attempts
-            if (number_keep as f32 / size as f32) > 0.2 {
+            let retry_ratio = f64::from(number_keep as f32 / size as f32);
+            if retry_ratio > 0.2 {
                 current_round_size = max(
                     current_round_size / 2,
                     max(max_round_size/64 + 1, number_keep)
                 );
-            } else if (number_keep as f32 / size as f32) < 0.1 {
+            } else if retry_ratio < 0.1 {
                 current_round_size = min(
                     current_round_size * 2,
                     max_round_size

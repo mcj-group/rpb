@@ -31,7 +31,7 @@ const SERIAL_QS_TR: usize = 1 << 8;
 
 fn base_case<T>(inp: &[T]) -> bool {
     let n = inp.len();
-    let large = size_of::<T>() > 8;
+    let large = size_of::<*const T>() > 8;
     if large { n < 16 } else { n < 24 }
 }
 
