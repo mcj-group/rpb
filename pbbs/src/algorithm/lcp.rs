@@ -73,16 +73,12 @@ pub unsafe fn lcp(s: &[DefChar], sa: &[DefInt]) -> Vec<DefInt> {
 
     if remain.len() == 0 { return values; }
 
-    // Every suffix position occurs once. No inverse entry is read until
-    // the entire scatter has joined, and no entry changes after that.
-    let mut isa = Vec::<DefInt>::with_capacity(n);
+    let mut isa: Vec<DefInt> = (0..n).into_par_iter().map(|_| 0).collect();
     let dst = isa.as_mut_ptr() as usize;
     sa.par_iter().enumerate().for_each(|(i, &pos)| {
         // SAFETY: The caller provides a permutation of 0..n.
         unsafe { (dst as *mut DefInt).add(pos as usize).write(i as DefInt); }
     });
-    // SAFETY: The scatter wrote every slot exactly once.
-    unsafe { isa.set_len(n); }
     t.next("inverse");
 
     // SAFETY: The integer and atomic representations have identical sizes

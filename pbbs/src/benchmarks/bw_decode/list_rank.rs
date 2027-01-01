@@ -182,10 +182,9 @@ fn bw_decode_<I: LinkIndex>(s: &[DefChar]) -> Vec<DefChar> {
     flatten(&ordered_blocks, &mut res);
     t.next("flatten");
 
-    // The decoded sentinel is the final byte.
-    res.pop().unwrap();
+    let decoded = res[..res.len() - 1].par_iter().cloned().collect();
     t.next("remove_sentinel");
-    res
+    decoded
 }
 
 pub fn bw_decode(s: &[DefChar]) -> Vec<DefChar> {

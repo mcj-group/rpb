@@ -1,5 +1,5 @@
 use std::mem::MaybeUninit;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU32;
 #[cfg(not(feature = "rng_ind_safe"))]
 use std::slice::from_raw_parts_mut;
 // ============================================================================
@@ -32,7 +32,7 @@ use std::slice::from_raw_parts_mut;
 use rayon::prelude::*;
 use enhanced_rayon::prelude::*;
 
-use crate::{DefInt, DefChar, ORDER};
+use crate::{DefInt, ORDER};
 use parlay::internal::sample_sort_inplace;
 use parlay::internal::sequence_ops::scan_inplace;
 
@@ -132,30 +132,28 @@ unsafe fn split_segment_top(
     (initial_segments(&names), c)
 }
 
-fn pack_prefixes(ss: &[DefChar]) -> (Vec<u128>, DefInt) {
+fn pack_prefixes(ss: &[impl Copy + Into<u32> + Sync]) -> (Vec<u128>, DefInt) {
     let n = ss.len();
     // Repeated bytes can mark the same flag. Only read the alphabet after the join.
-    let present = [const { AtomicBool::new(false) }; 256];
+    let present = [const { AtomicU32::new(0) }; 256];
     let mark = |i: usize| {
-        let flag = &present[ss[i] as usize];
-        if !flag.load(ORDER) {
-            flag.store(true, ORDER);
+        let flag = &present[ss[i].into() as usize];
+        if flag.load(ORDER) == 0 {
+            flag.store(1, ORDER);
         }
     };
     (0..n).into_par_iter().with_gran(1000).for_each(mark);
 
-    // Assign dense ranks starting at 1. Zero is reserved for the end of a suffix.
+    let present = present.map(AtomicU32::into_inner);
     let mut flags = [0; 256];
-    let mut m: DefInt = 1;
-    for (rank, flag) in flags.iter_mut().zip(&present) {
-        *rank = m;
-        m += DefInt::from(flag.load(ORDER));
-    }
+    let m = parlay::internal::sequence_ops::scan_serial(
+        &present, &mut flags, 1, false, |a, b| a + b,
+    );
 
     // Reserve 96 bits for characters and 32 for the suffix position.
     let nchars = (96.0 / (m as f64).log2()).floor() as usize;
     let padded = (0..n + nchars - 1).into_par_iter();
-    let rank = |i: usize| if i < n { flags[ss[i] as usize] } else { 0 };
+    let rank = |i: usize| if i < n { flags[ss[i].into() as usize] } else { 0 };
 
     // Keep the base narrow and the digit loop separate from the parallel iterator.
     #[inline(never)]
@@ -186,12 +184,12 @@ fn pack_prefixes(ss: &[DefChar]) -> (Vec<u128>, DefInt) {
 }
 
 #[allow(dead_code)]
-pub fn suffix_array(ss: &[DefChar]) -> Vec<DefInt> {
+pub fn suffix_array(ss: &[impl Copy + Into<u32> + Sync]) -> Vec<DefInt> {
     suffix_array_with_phases(ss, |_| {})
 }
 
 // LRS and BW use the untimed entry point to avoid nested measurements.
-pub fn suffix_array_with_phases(ss: &[DefChar], mut phase: impl FnMut(&'static str)) -> Vec<DefInt> {
+pub fn suffix_array_with_phases(ss: &[impl Copy + Into<u32> + Sync], mut phase: impl FnMut(&'static str)) -> Vec<DefInt> {
     let n = ss.len();
 
     if n == 0 { phase("pack_prefixes"); return Vec::new(); }
