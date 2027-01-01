@@ -68,7 +68,7 @@ fn main() {
     let args = Args::parse();
     let text = std::fs::read_to_string(&args.ifname).expect("cannot read input file");
     let tokens = integer_tokens(&text);
-    let tokens = tokens.clone();
+    let tokens = io::copy_input(&tokens);
     let arr = parse_integers(&tokens);
     let (r, d) = run(args.algorithm, args.rounds, &arr, args.bits);
 

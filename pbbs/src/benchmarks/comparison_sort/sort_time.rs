@@ -74,7 +74,7 @@ pub fn run<T, F>(
         "sort",
         rounds,
         delay,
-        || inp.to_vec(),
+        || io::copy_input(inp),
         |data| {
             f(data, less, stable);
             std::mem::take(data)

@@ -62,7 +62,8 @@ fn main() {
     init!();
     let args = Args::parse();
     let g = read_edge_array_from_file(&args.ifname);
-    let (r, d) = run(args.algorithm, args.rounds, g.clone());
+    let input = EdgeArray::new(io::copy_input(&g.es), g.num_rows, g.num_cols);
+    let (r, d) = run(args.algorithm, args.rounds, input);
 
     finalize!(
         args,

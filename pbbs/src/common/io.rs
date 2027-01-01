@@ -104,8 +104,9 @@ where
 }
 
 #[allow(dead_code)]
-pub(crate) fn copy_bytes(bytes: &[u8]) -> Vec<u8> {
-    bytes.par_iter().cloned().collect()
+pub(crate) fn copy_input<T: Copy + Send + Sync>(input: &[T]) -> Vec<T> {
+    let grain = 1 + 8192 / std::mem::size_of::<T>().max(1);
+    parlay::internal::sequence_ops::tabulate_grained(input.len(), grain, |i| input[i])
 }
 
 /// Parse each PBBS record once. Filtering parse results would silently drop

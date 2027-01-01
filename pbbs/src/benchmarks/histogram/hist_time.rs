@@ -86,7 +86,7 @@ fn main() {
     init!();
     let args = Args::parse();
     let input: Vec<u32> = read_file_to_vec(&args.ifname, "sequenceInt");
-    let arr = input.clone();
+    let arr = io::copy_input(&input);
     let (r, d) = run(args.algorithm, args.rounds, args.buckets, &arr);
 
     finalize!(

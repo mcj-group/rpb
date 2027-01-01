@@ -57,7 +57,7 @@ fn main() {
     init!();
     let args = Args::parse();
     let bytes = chars_from_file(&args.ifname, false).unwrap();
-    let arr = io::copy_bytes(&bytes);
+    let arr = io::copy_input(&bytes);
     let (r, d) = run(args.algorithm, args.rounds, &arr);
 
     finalize!(
