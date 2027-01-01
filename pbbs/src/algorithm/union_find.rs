@@ -93,15 +93,15 @@ impl AtomicUnionFind {
     }
 
     pub fn find(&self, mut u: DefIntS) -> DefIntS {
+        if self.parents[u as usize].load(ORD) < 0 { return u; }
         let mut p = self.parents[u as usize].load(ORD);
-        if p < 0 { return u; }
-        loop {
+        while self.parents[p as usize].load(ORD) >= 0 {
             let gp = self.parents[p as usize].load(ORD);
-            if gp < 0 { return p; }
             self.parents[u as usize].store(gp, ORD);
             u = p;
             p = gp;
         }
+        p
     }
 
     pub fn union_roots(&self, u: DefIntS, v: DefIntS) {

@@ -37,7 +37,7 @@ pub fn progress(_label: &'static str, _value: usize) {
 }
 
 // Discard warm-up events. Draining retains capacity for later iterations.
-pub(super) fn finish(_name: &str, _iteration: usize) {
+pub(crate) fn finish(_name: &str, _iteration: usize) {
     #[cfg(feature = "phase-stats")]
     for (label, elapsed) in PHASES.lock().unwrap().drain(..) {
         if _iteration > 0 {
