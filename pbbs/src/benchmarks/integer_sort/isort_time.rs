@@ -31,7 +31,7 @@
 #[path ="../../common/io.rs"] mod io;
 
 use std::time::Duration;
-use io::{read_big_file_to_vec, write_slice_to_file_seq};
+use io::{integer_tokens, parse_integers, write_slice_to_file_seq};
 
 define_args!(
     Algs::PARRADIX,
@@ -53,31 +53,23 @@ pub fn run(
         Algs::PARRADIX => isort::parallel_radix_sort::int_sort,
     };
 
-    let mut r = parlay::maybe_uninit_vec![];
-    let r_ptr = &r as *const Vec<u32> as usize;
-
-    let mean = time_loop(
-        "isort",
-        rounds,
-        Duration::new(1, 0),
-        || { unsafe { *(r_ptr as *mut Vec<u32>).as_mut().unwrap() = vec![];}},
-        || { f(&g, bits, &mut r); },
-        || {}
-    );
-
-    (r, mean)
+    #[cfg(feature = "AW_safe")]
+    eprintln!("Warning: AW_safe does not cover counting-sort scatter writes.");
+    time_loop("isort", rounds, Duration::from_secs(1), || {
+        let mut result = Vec::new();
+        f(g, bits, &mut result);
+        result
+    })
 }
 
 fn main() {
     init!();
 
     let args = Args::parse();
-    let mut arr = Vec::new();
-    read_big_file_to_vec(
-        &args.ifname,
-        Some { 0: |w: &[&str]| {debug_assert_eq!(w[0], "sequenceInt")} },
-        &mut arr
-    );
+    let text = std::fs::read_to_string(&args.ifname).expect("cannot read input file");
+    let tokens = integer_tokens(&text);
+    let tokens = io::copy_input(&tokens);
+    let arr = parse_integers(&tokens);
     let (r, d) = run(args.algorithm, args.rounds, &arr, args.bits);
 
     finalize!(

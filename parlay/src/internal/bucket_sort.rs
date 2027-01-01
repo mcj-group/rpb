@@ -27,28 +27,31 @@ use rayon::prelude::*;
 
 
 use enhanced_rayon::prelude::*;
-use crate::maybe_uninit_vec;
-use crate::internal::{quick_sort, merge_sort_};
+use std::mem::MaybeUninit;
+use crate::internal::merge_sort::{as_uninit_slice_mut, merge_sort_};
+use crate::internal::quick_sort;
 use crate::utilities::hash64;
 
 
 fn radix_step<T: Copy>(
     inp: &[T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     keys: &[u8],
     counts: &mut [usize]
 ) {
-    counts.iter_mut().for_each(|c| *c=0);
+    assert_eq!(keys.len(), inp.len());
+    assert_eq!(out.len(), inp.len());
     keys.iter().for_each(|&k| counts[k as usize] += 1);
     let mut s = 0;
     counts.iter_mut().for_each(|c| { s += *c; *c = s; });
     keys
         .iter()
         .zip(inp.iter())
+        .rev()
         .for_each(|(&k, &v)| {
             let c = &mut counts[k as usize];
             *c -= 1;
-            out[*c] = v;
+            out[*c].write(v);
         });
 }
 
@@ -78,13 +81,12 @@ fn to_balanced_tree<T: Copy>(
     to_balanced_tree(inp, out, 2 * root + 2, m + 1, r);
 }
 
-// returns true if all equal
+// No partition is needed when the sampled pivots are equal.
 fn get_buckets<T, F>(
     inp: &[T],
-    buckets: &mut [u8],
     less: F,
     rounds: usize
-) -> bool where
+) -> Option<Vec<u8>> where
     T: Copy + Sync,
     F: Fn(T, T) -> bool + Copy + Sync,
 {
@@ -96,6 +98,7 @@ fn get_buckets<T, F>(
 
     // choosing random pivots
     let mut sample_set: Vec<_> = (0..sample_set_size)
+        .into_par_iter()
         .map(|i| hash64(i as u64) as usize % n)
         .collect();
 
@@ -103,28 +106,29 @@ fn get_buckets<T, F>(
     quick_sort(&mut sample_set, |a, b| less(inp[a], inp[b]));
 
     let pivots: Vec<_> = (0..num_pivots)
+        .into_par_iter()
         .map(|i| sample_set[over_sample * (i+1)])
         .collect();
-    if !less(inp[pivots[0]], inp[pivots[num_pivots-1]]) { return true; }
+    if !less(inp[pivots[0]], inp[pivots[num_pivots-1]]) { return None; }
 
     let pivot_tree = &mut sample_set;
     to_balanced_tree(&pivots, pivot_tree, 0, 0, num_pivots);
 
-    assert!(n <= buckets.len());
+    let mut buckets = Vec::with_capacity(n);
     for i in 0..n {
         let mut j = 0;
         for _ in 0..rounds {
             j = 1 + 2 * j + (!less(inp[i], inp[pivot_tree[j]])) as usize;
         }
         debug_assert!(j - num_pivots <= u8::MAX as usize);
-        buckets[i] = (j - num_pivots) as u8;
+        buckets.push((j - num_pivots) as u8);
     }
-    false
+    Some(buckets)
 }
 
 fn base_sort<T, F>(
     inp: &mut [T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     less: F,
     stable: bool,
     inplace: bool
@@ -136,13 +140,13 @@ fn base_sort<T, F>(
         merge_sort_(inp, out, less, inplace);
     } else {
         quick_sort(inp, less);
-        if !inplace { out.copy_from_slice(inp); }
+        if !inplace { out.write_copy_of_slice(inp); }
     }
 }
 
-pub fn bucket_sort_r<T, F>(
+fn bucket_sort_r<T, F>(
     inp: &mut [T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     less: F,
     stable: bool,
     inplace: bool
@@ -152,23 +156,24 @@ pub fn bucket_sort_r<T, F>(
 {
     let n = inp.len();
     const BITS: usize = 4;
-    let num_buckets = 1 << BITS;
-    if n < num_buckets * 32 {
+    const NUM_BUCKETS: usize = 1 << BITS;
+    if n < NUM_BUCKETS * 32 {
         base_sort(inp, out, less, stable, inplace);
+    } else if let Some(buckets) = get_buckets(inp, less, BITS) {
+        let mut counts = [0usize; NUM_BUCKETS];
+        radix_step(inp, out, &buckets, &mut counts);
+        // SAFETY: The scatter filled each bucket's disjoint range exactly once.
+        let out = unsafe { out.assume_init_mut() };
+        // SAFETY: Recursive calls only overwrite slots with valid copies of T.
+        let inp = unsafe { as_uninit_slice_mut(inp) };
+        out.par_ind_chunks_mut(&counts)
+            .zip(inp.par_ind_chunks_mut(&counts))
+            .with_gran(4)
+            .for_each(|(o, i)| {
+                bucket_sort_r(o, i, less, stable, !inplace);
+            });
     } else {
-        let mut counts = maybe_uninit_vec![0usize; num_buckets];
-        let mut buckets = maybe_uninit_vec![0u8; n];
-        if get_buckets(inp, &mut buckets, less, BITS) {
-            base_sort(inp, out, less, stable, inplace);
-        } else {
-            radix_step(inp, out, &mut buckets, &mut counts);
-            out
-                .par_ind_chunks_mut(&counts)
-                .zip(inp.par_ind_chunks_mut(&counts))
-                .for_each(|(o, i)| {
-                    bucket_sort_r(o, i, less, stable, !inplace);
-                });
-        }
+        base_sort(inp, out, less, stable, inplace);
     }
 }
 
@@ -179,6 +184,6 @@ where
 {
     if inp.len() < 2 { return; }
     let n = inp.len();
-    let mut tmp = maybe_uninit_vec![inp[0]; n];
+    let mut tmp = Box::<[T]>::new_uninit_slice(n);
     bucket_sort_r(inp, &mut tmp, less, stable, true);
 }

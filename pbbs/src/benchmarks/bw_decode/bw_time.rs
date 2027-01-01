@@ -45,27 +45,21 @@ pub fn run(alg: Algs, rounds: usize, inp: &[DefChar]) -> (Vec<DefChar>, Duration
         Algs::ListRank => {bw::list_rank::bw_decode},
     };
 
-    let mut r = vec![];
-
-    let mean = time_loop(
-        "bw",
-        rounds,
-        Duration::new(1, 0),
-        || {},
-        || { r = f(&inp); },
-        || {}
-    );
-    (r, mean)
+    #[cfg(feature = "AW_safe")]
+    eprintln!("Warning: AW_safe does not cover counting-sort scatter writes.");
+    time_loop("bw", rounds, Duration::from_secs(1), || f(inp))
 }
 
 fn main() {
     init!();
     let args = Args::parse();
-    let arr = chars_from_file(&args.ifname, false).unwrap();
+    let bytes = chars_from_file(&args.ifname, false).unwrap();
+    let arr = io::copy_input(&bytes);
 
     let encoded = bw_encode(&arr);
 
     let (r, d) = run(args.algorithm, args.rounds, &encoded);
+    assert!(r == arr, "BW decode did not reproduce the original input");
 
     finalize!(
         args,

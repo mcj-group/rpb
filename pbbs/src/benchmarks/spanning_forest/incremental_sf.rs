@@ -29,32 +29,30 @@ use rayon::prelude::*;
 
 use crate::{DefIntS, DefInt};
 use crate::graph::EdgeArray;
+use crate::time_loop::diagnostics::PhaseTimer;
 
 #[path="../../common/spec_for.rs"] mod spec_for;
 use spec_for::{Reservation, StatefulSpecFor};
 
-#[cfg(not(feature = "AW_safe"))]
-use crate::union_find::UnionFind;
-#[cfg(feature = "AW_safe")]
 use crate::union_find::AtomicUnionFind;
 
 
+// Match the two endpoints and three single-word references in unionFindStep.
+#[repr(C)]
 #[derive(Clone)]
-struct SFState {
+struct SFState<'a> {
     u: DefIntS,
     v: DefIntS,
+    edges: &'a EdgeArray,
+    reservations: &'a Vec<Reservation>,
+    uf: &'a AtomicUnionFind,
 }
 
 pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
+    let timer = PhaseTimer::new();
     let m = ea.non_zeros;
     let n = ea.num_rows;
 
-    #[cfg(not(feature = "AW_safe"))]
-    let uf = UnionFind::new(n);
-    #[cfg(not(feature = "AW_safe"))]
-    let uf_ptr = &uf as *const UnionFind as usize;
-
-    #[cfg(feature = "AW_safe")]
     let uf = AtomicUnionFind::new(n);
 
     let rs: Vec<Reservation> = (0..n)
@@ -63,50 +61,36 @@ pub fn spanning_forest(ea: &EdgeArray) -> Vec<u32> {
         .collect();
 
     let reserve = |i: usize, s: &mut SFState| -> bool {
-        let e = &ea[i];
+        let e = &s.edges[i];
 
-        #[cfg(feature = "AW_safe")]
-        {
-            s.u = uf.find(e.u as i32);
-            s.v = uf.find(e.v as i32);
-        }
-        #[cfg(not(feature = "AW_safe"))]
-        unsafe {
-            s.u = (uf_ptr as *mut UnionFind).as_mut().unwrap().find(e.u as i32);
-            s.v = (uf_ptr as *mut UnionFind).as_mut().unwrap().find(e.v as i32);
-        }
+        s.u = s.uf.find(e.u as i32);
+        s.v = s.uf.find(e.v as i32);
 
         if s.u > s.v { swap(&mut s.u, &mut s.v); }
 
         if s.u != s.v {
-            rs[s.v as usize].reserve(i as DefInt);
+            s.reservations[s.v as usize].reserve(i as DefInt);
             true
         } else { false }
     };
 
     let commit = |i: usize, s: &mut SFState| -> bool {
-        if rs[s.v as usize].check(i as DefInt) {
-            #[cfg(feature = "AW_safe")] { uf.link(s.v, s.u); }
-            #[cfg(not(feature = "AW_safe"))]
-            unsafe {
-                (uf_ptr as *mut UnionFind).as_mut().unwrap().link(s.v, s.u);
-            }
+        if s.reservations[s.v as usize].check(i as DefInt) {
+            s.uf.link(s.v, s.u);
             true
         } else { false }
     };
 
-    let (rcs, ccs) = (Some(1024), Some(4096));
     (0..m).stateful_spec_for(
         reserve,
         commit,
-        SFState { u: -1, v: -1 },
+        SFState { u: 0, v: 0, edges: ea, reservations: &rs, uf: &uf },
         100,
-        rcs,
-        ccs
+        Some(timer),
     ).expect("failed speculative for");
 
-    rs
-        .into_par_iter()
-        .filter_map(|r| if r.reserved() {Some(r.get())} else {None})
-        .collect()
+    let mut filter_timer = PhaseTimer::new();
+    let forest = parlay::primitives::filter_map(&rs, Reservation::reserved, Reservation::get);
+    filter_timer.next("filter_map");
+    forest
 }

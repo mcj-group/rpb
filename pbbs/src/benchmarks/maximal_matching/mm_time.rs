@@ -54,17 +54,7 @@ pub fn run(alg: Algs, rounds: usize, ea: EdgeArray) -> (Vec<DefInt>, Duration) {
         Algs::RUSTINC   =>  rusty_incremental_mm::maximal_matching,
     };
 
-    let mut r = vec![];
-
-    let mean = time_loop(
-        "mm",
-        rounds,
-        Duration::new(1, 0),
-        || {},
-        || { r = mm(&ea); },
-        || {}
-    );
-    (r, mean)
+    time_loop("mm", rounds, Duration::from_secs(1), || mm(&ea))
 }
 
 fn main() {
@@ -72,7 +62,8 @@ fn main() {
 
     let args = Args::parse();
     let g = read_edge_array_from_file(&args.ifname);
-    let (r, d) = run(args.algorithm, args.rounds, g);
+    let input = EdgeArray::new(io::copy_input(&g.es), g.num_rows, g.num_cols);
+    let (r, d) = run(args.algorithm, args.rounds, input);
 
     finalize!(
         args,

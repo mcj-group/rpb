@@ -25,30 +25,18 @@ use rayon::prelude::*;
 // SOFTWARE.
 // ============================================================================
 
-#[cfg(feature = "AW_safe")]
-use std::sync::atomic::{AtomicBool};
-
 use parlay::primitives::pack_index;
 use parlay::internal::sample_sort_inplace;
 use crate::{DefInt, DefIntS};
 use crate::graph::WghEdgeArray;
-#[cfg(not(feature = "AW_safe"))]
-use crate::union_find::UnionFind;
-#[cfg(feature = "AW_safe")]
 use crate::union_find::AtomicUnionFind;
-#[cfg(feature = "AW_safe")]
-use crate::ORDER;
 
 #[path="../../common/spec_for.rs"] mod spec_for;
 use spec_for::{SpecFor, Reservation};
 
 
-pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
-    #[cfg(feature = "AW_safe")]
-    eprintln!("WARNING: AW_safe is enabled, \
-        but this algorithm has an array that requires synchronization.");
-
-    let mut t = parlay::Timer::new("msf"); t.start();
+pub fn minimum_spanning_forest(wea: &mut WghEdgeArray, dest: &mut Vec<DefInt>) {
+    let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
 
     let m = wea.m;
     let n = wea.n;
@@ -56,7 +44,7 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
         .into_par_iter()
         .map(|i| i as DefInt)
         .collect();
-    t.next("Creating indices");
+    t.next("create_indices");
 
     let cmp = |i: DefInt, j: DefInt| {
         let (i, j) = (i as usize, j as usize);
@@ -64,93 +52,53 @@ pub fn minimum_spanning_forest(wea: &WghEdgeArray, dest: &mut Vec<DefInt>) {
         else { wea[i].w < wea[j].w }
     };
     sample_sort_inplace(&mut idxs, cmp, false);
-    t.next("Sorting");
+    t.next("sort");
 
-    #[cfg(not(feature = "AW_safe"))]
-    let uf = UnionFind::new(n);
-    #[cfg(feature = "AW_safe")]
     let uf = AtomicUnionFind::new(n);
-    let _uf_ptr = &uf as *const _ as usize;
-
-    #[cfg(not(feature = "AW_safe"))]
-    let msf_flags: Vec<_> = (0..m).into_par_iter().map(|_| false).collect();
-    #[cfg(feature = "AW_safe")]
-    let msf_flags: Vec<_> = (0..m).map(|_| AtomicBool::new(false)).collect();
-    let _msf_flags_ptr = msf_flags.as_ptr() as usize;
-
-    let rs: Vec<Reservation> = (0..n).map(|_| Reservation::new()).collect();
-
-    let wea_ptr = wea as *const WghEdgeArray as usize;
+    let mut msf_flags: Vec<_> = (0..m).into_par_iter().map(|_| false).collect();
+    let selected = spec_for::PhaseArray::new(&mut msf_flags);
+    let rs: Vec<_> = (0..n).into_par_iter().map(|_| Reservation::new()).collect();
+    let edges = spec_for::PhaseArray::new(&mut wea.es);
+    t.next("init");
 
     let reserve = |i: usize| {
-        let wea = unsafe { (wea_ptr as *mut WghEdgeArray).as_mut().unwrap() };
-        let e = wea.get_mut(idxs[i] as usize);
-        #[cfg(not(feature = "AW_safe"))]
-        let luf = unsafe { (_uf_ptr as *mut UnionFind).as_mut().unwrap() };
-        #[cfg(feature = "AW_safe")]
-        let luf = &uf;
-
-        e.u = luf.find(e.u as DefIntS) as DefInt;
-        e.v = luf.find(e.v as DefIntS) as DefInt;
-        if e.u != e.v {
-            rs[e.v as usize].reserve(idxs[i]);
-            rs[e.u as usize].reserve(idxs[i]);
-            true
-        } else { false }
+        // SAFETY: Retry IDs are a subset of the previous active range.
+        // Fresh IDs start after that range, so each edge has one owner.
+        // idxs is a permutation. Priority remains the sorted position i.
+        let (u, v) = unsafe {
+            edges.update(idxs[i] as usize, |e| {
+                e.u = uf.find(e.u as DefIntS) as DefInt;
+                e.v = uf.find(e.v as DefIntS) as DefInt;
+                (e.u, e.v)
+            })
+        };
+        if u == v { return false; }
+        rs[v as usize].reserve(i as DefInt);
+        rs[u as usize].reserve(i as DefInt);
+        true
     };
 
-    #[cfg(not(feature = "AW_safe"))]
     let commit = |i: usize| {
-        let luf = unsafe { (_uf_ptr as *mut UnionFind).as_mut().unwrap() };
-        let e = wea[idxs[i] as usize];
+        // SAFETY: All endpoint writes finished before this read-only phase.
+        let id = idxs[i] as usize;
+        let e = unsafe { edges.read(id) };
         let (u, v) = (e.u, e.v);
-        if rs[v as usize].check(idxs[i]) {
-            rs[u as usize].check_reset(idxs[i]);
-            luf.link(v as DefIntS, u as DefIntS);
-            unsafe { (_msf_flags_ptr as *mut bool)
-                .add(idxs[i] as usize).write(true); }
-            true
-        } else if rs[u as usize].check(idxs[i]) {
-            luf.link(u as DefIntS, v as DefIntS);
-            unsafe { (_msf_flags_ptr as *mut bool)
-                .add(idxs[i] as usize).write(true);}
-            true
+        if rs[v as usize].check(i as DefInt) {
+            rs[u as usize].check_reset(i as DefInt);
+            uf.link(v as DefIntS, u as DefIntS);
+        } else if rs[u as usize].check(i as DefInt) {
+            uf.link(u as DefIntS, v as DefIntS);
         } else {
-            false
+            return false;
         }
+        // SAFETY: Each active edge has a distinct original ID. Packing
+        // reads the flags only after the final commit has joined.
+        unsafe { selected.update(id, |flag| *flag = true); }
+        true
     };
 
-    #[cfg(feature = "AW_safe")]
-    let commit = |i: usize| {
-        let luf = &uf;
-        let e = wea[idxs[i] as usize];
-        let (u, v) = (e.u, e.v);
-        if rs[v as usize].check(idxs[i]) {
-            rs[u as usize].check_reset(idxs[i]);
-            luf.link(v as DefIntS, u as DefIntS);
-            msf_flags[idxs[i] as usize].store(true, ORDER);
-            true
-        } else if rs[u as usize].check(idxs[i]) {
-            luf.link(u as DefIntS, v as DefIntS);
-            msf_flags[idxs[i] as usize].store(true, ORDER);
-            true
-        } else {
-            false
-        }
-    };
-
-    let (rcs, ccs) = (Some(1024), Some(2048));
-    t.next("Initializations");
-    (0..m)
-        .spec_for(reserve, commit, 20, rcs, ccs)
-        .expect("failed speculative for");
-    t.next("Specualtive For");
-
-    #[cfg(feature = "AW_safe")]
-    let msf_flags: Vec<_> = msf_flags
-        .into_par_iter()
-        .map(|f| f.into_inner())
-        .collect();
+    (0..m).spec_for(reserve, commit, 20).expect("failed speculative for");
+    t.next("speculative_for");
     pack_index(&msf_flags, dest);
-    t.next("Packing");
+    t.next("pack");
 }

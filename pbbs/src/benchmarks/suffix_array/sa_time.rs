@@ -26,7 +26,6 @@
 // ============================================================================
 
 use std::time::Duration;
-use rayon::prelude::*;
 
 #[path ="mod.rs"] mod sa;
 #[path ="../../misc.rs"] mod misc;
@@ -51,34 +50,14 @@ pub fn run(
         Algs::ParRange => {parallel_range::suffix_array},
     };
 
-    #[cfg(not(feature = "AW_safe"))]
-    let mut r: Vec<_> = (0..inp.len())
-        .into_par_iter()
-        .map(|_| DefInt::default())
-        .collect();
-    #[cfg(feature = "AW_safe")]
-    let mut r: Vec<_> = (0..inp.len())
-        .into_par_iter()
-        .map(|_| DefAtomInt::default())
-        .collect();
-
-    let mean = time_loop(
-        "sa",
-        rounds,
-        Duration::new(1, 0),
-        || {},
-        || { f(&inp, &mut r); },
-        || {}
-    );
-    #[cfg(feature = "AW_safe")]
-    let r: Vec<_> = r.into_par_iter().map(|ri| ri.load(ORDER)).collect();
-    (r, mean)
+    time_loop("sa", rounds, Duration::from_secs(1), || f(inp))
 }
 
 fn main() {
     init!();
     let args = Args::parse();
-    let arr = chars_from_file(&args.ifname, false).unwrap();
+    let bytes = chars_from_file(&args.ifname, false).unwrap();
+    let arr = io::copy_input(&bytes);
     let (r, d) = run(args.algorithm, args.rounds, &arr);
 
     finalize!(

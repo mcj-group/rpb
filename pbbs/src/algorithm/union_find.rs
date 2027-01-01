@@ -29,6 +29,7 @@
 use std::mem::swap;
 use std::sync::atomic::Ordering;
 
+use rayon::prelude::*;
 use atomics::atomic_cas;
 use crate::{DefIntS, DefAtomIntS};
 
@@ -64,7 +65,7 @@ impl UnionFind {
 
     pub fn union_roots(&mut self, u: DefIntS, v: DefIntS) {
         let (mut u, mut v) = (u as usize, v as usize);
-        if self.parents[u] < self.parents[v]{
+        if self.parents[v] < self.parents[u] {
             swap(&mut u, &mut v);
         };
         self.parents[u] += self.parents[v];
@@ -87,31 +88,25 @@ pub struct AtomicUnionFind {
 
 impl AtomicUnionFind {
     pub fn new(n: usize) -> Self {
-        Self { parents: (0..n).map(|_| DefAtomIntS::new(-1)).collect() }
+        let parents = (0..n).into_par_iter().map(|_| DefAtomIntS::new(-1)).collect();
+        Self { parents }
     }
 
-    fn is_root(&self, u: DefIntS) -> bool {
-        self.parents[u as usize].load(ORD) < 0
-    }
-
-    pub fn find(&self, u: DefIntS) -> DefIntS {
-        if self.is_root(u) { return u; }
+    pub fn find(&self, mut u: DefIntS) -> DefIntS {
+        if self.parents[u as usize].load(ORD) < 0 { return u; }
         let mut p = self.parents[u as usize].load(ORD);
-        if self.is_root(p) { return p; }
-
-        let mut u = u;
-        loop {
+        while self.parents[p as usize].load(ORD) >= 0 {
             let gp = self.parents[p as usize].load(ORD);
             self.parents[u as usize].store(gp, ORD);
             u = p;
             p = gp;
-            if self.is_root(p) { return p;}
         }
+        p
     }
 
     pub fn union_roots(&self, u: DefIntS, v: DefIntS) {
         let (mut u, mut v) = (u as usize, v as usize);
-        if self.parents[u].load(ORD) < self.parents[v].load(ORD) {
+        if self.parents[v].load(ORD) < self.parents[u].load(ORD) {
             swap(&mut u, &mut v);
         };
         self.parents[u].fetch_add(self.parents[v].load(ORD), ORD);

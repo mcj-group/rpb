@@ -57,26 +57,29 @@ pub fn run(
     ea: WghEdgeArray
 ) -> (Vec<DefInt>, Duration)
 {
-    let sf = match alg {
-        Algs::SERIAL => { serial_msf::minimum_spanning_forest },
-        Algs::INCREMENTAL => { incremental_msf::minimum_spanning_forest },
-        Algs::INCMOD => { inc_msf_mod::minimum_spanning_forest },
-    };
+    if alg == Algs::SERIAL {
+        eprintln!("Warning: serial MSF has a known issue on some inputs.");
+    }
+    let delay = Duration::from_secs(1);
+    if alg == Algs::INCMOD {
+        // Only incmod modifies input edges. Clone them outside the timed region.
+        return time_loop::time_loop_with_setup("msf", rounds, delay, || ea.clone(), |copy| {
+            let mut result = Vec::new();
+            inc_msf_mod::minimum_spanning_forest(copy, &mut result);
+            result
+        }, || {});
+    }
 
-    let mut r = vec![];
-    let mut ea_copy = ea.clone();
-    let ea_copy_shadow = unsafe {
-        (&ea_copy as *const WghEdgeArray).as_ref().unwrap()
+    let sf = match alg {
+        Algs::SERIAL => serial_msf::minimum_spanning_forest,
+        Algs::INCREMENTAL => incremental_msf::minimum_spanning_forest,
+        Algs::INCMOD => unreachable!(),
     };
-    let mean = time_loop(
-        "msf",
-        rounds,
-        Duration::new(1, 0),
-        || { if alg == Algs::INCMOD { ea_copy = ea.clone(); }},
-        || { sf(&ea_copy_shadow, &mut r); },
-        || {}
-    );
-    (r, mean)
+    time_loop("msf", rounds, delay, || {
+        let mut result = Vec::new();
+        sf(&ea, &mut result);
+        result
+    })
 }
 
 fn main() {

@@ -26,10 +26,11 @@ use num_traits::PrimInt;
 // ============================================================================
 
 
-use parlay::internal::group_by::remove_duplicates;
+use parlay::internal::group_by::remove_duplicates_with_phases;
 
 
 pub fn dedup<T: PrimInt + Default + Send + Sync>(inp: &[T], res: &mut Vec<T>)
 {
-    remove_duplicates(inp, res);
+    let mut timer = crate::time_loop::diagnostics::PhaseTimer::new();
+    remove_duplicates_with_phases(inp, res, |label| timer.next(label));
 }

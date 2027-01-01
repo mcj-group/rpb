@@ -26,14 +26,15 @@ use num_traits::PrimInt;
 // ============================================================================
 
 
-use parlay::internal::group_by::histogram_by_index;
+use parlay::internal::group_by::histogram_by_index_with_phases;
 use crate::DefInt;
 
 
-pub fn hist<T: PrimInt + Default + Send + Sync>(
+pub fn hist<T: PrimInt + Default + Send + Sync + 'static>(
     inp: &[T],
     buckets: usize,
     res: &mut Vec<T>
 ) {
-    histogram_by_index::<T, DefInt>(inp, buckets, res);
+    let mut timer = crate::time_loop::diagnostics::PhaseTimer::new();
+    histogram_by_index_with_phases::<T, DefInt>(inp, buckets, res, |label| timer.next(label));
 }

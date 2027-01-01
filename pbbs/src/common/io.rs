@@ -43,85 +43,87 @@ pub(crate) fn fmt_f64(num: f64, precision: usize, exp_pad: usize) -> String {
     num
 }
 
+/// PBBS sequence file header for an element type (see PBBS common/IO.h and
+/// common/sequenceIO.h).
+pub(crate) trait PbbsSeqHeader {
+    const HEADER: &'static str;
+}
+
+macro_rules! impl_pbbs_seq_header {
+    ($header: literal, $($t: ty),*) => {
+        $(impl PbbsSeqHeader for $t { const HEADER: &'static str = $header; })*
+    };
+}
+
+impl_pbbs_seq_header!(
+    "sequenceInt",
+    u8, u16, u32, u64, usize, i8, i16, i32, i64, isize
+);
+impl_pbbs_seq_header!("sequenceDouble", f32, f64);
+
+/// Writes `s` in PBBS sequence format: a header line, then one element per
+/// line, newline-terminated.
 #[allow(dead_code)]
 pub(crate) fn write_slice_to_file_seq<T, F>(s: &[T], of: F)
 where
-    T: std::string::ToString,
+    T: std::string::ToString + PbbsSeqHeader,
     F: AsRef<std::path::Path>,
 {
-    let s: Vec<String> = s
-        .into_iter()
-        .map(T::to_string)
-        .collect();
-    fs::write(
-        of,
-        s.join("\n")
-    ).expect("cannot write to output");
+    let s = std::iter::once(T::HEADER.to_string()).chain(s.iter().map(|x| x.to_string())).collect::<Vec<_>>();
+
+    fs::write(of, s.join("\n")).expect("cannot write to output");
 }
 
 #[allow(dead_code)]
 pub(crate) fn read_file_to_vec_seq<T, P>(fname: P) -> Vec<T>
 where
     T: std::str::FromStr,
-    <T as std::str::FromStr>::Err : std::fmt::Debug,
-    P: AsRef<std::path::Path>
+    T::Err: std::fmt::Debug,
+    P: AsRef<std::path::Path>,
 {
-    let s = fs::read_to_string(fname)
-        .expect("cannot read input file");
-    let w: Vec<_> = s.split('\n').collect();
-    w
-        .into_iter()
-        .map(str::parse)
-        .filter(Result::is_ok)
-        .map(Result::unwrap)
-        .collect::<Vec<T>>()
+    let text = fs::read_to_string(fname).expect("cannot read input file");
+    let mut lines = text.lines();
+    assert_eq!(lines.next().map(str::trim), Some("sequenceInt"));
+    lines.map(|line| line.trim().parse().expect("invalid integer record")).collect()
 }
 
 #[allow(dead_code)]
-pub(crate) fn read_file_to_vec<T, P, F>(
-    fname: P,
-    debug_assert: Option<F>
-) -> Vec<T> where
-    T: std::str::FromStr + Send,
-    <T as std::str::FromStr>::Err : std::fmt::Debug + Send,
-    P: AsRef<std::path::Path>,
-    F: Fn(&[&str]),
-{
-    let s = fs::read_to_string(fname)
-        .expect("cannot read input file");
-    let w: Vec<_> = s.par_split('\n').collect();
-    if debug_assert.is_some() {
-        debug_assert.unwrap()(&w);
-    }
-    w
-        .into_par_iter()
-        .map(str::parse)
-        .filter(Result::is_ok)
-        .map(Result::unwrap)
-        .collect::<Vec<T>>()
+pub(crate) fn integer_tokens(text: &str) -> Vec<&str> {
+    let (header, body) = text.split_once('\n').unwrap_or((text, ""));
+    assert_eq!(header.trim(), "sequenceInt", "invalid input header");
+    body.par_lines().map(str::trim).collect()
 }
 
 #[allow(dead_code)]
-pub(crate) fn read_big_file_to_vec<T, P, F>(
-    fname: P,
-    debug_assert: Option<F>,
-    dest: &mut Vec<T>
-) where
+pub(crate) fn parse_integers<T>(tokens: &[&str]) -> Vec<T>
+where
     T: std::str::FromStr + Send,
-    <T as std::str::FromStr>::Err : std::fmt::Debug + Send,
-    P: AsRef<std::path::Path>,
-    F: Fn(&[&str]),
+    T::Err: std::fmt::Debug,
 {
-    if debug_assert.is_some() {
-        eprintln!("debug_assert is not supported for read_big_file_to_vec");
-    }
-    *dest = fs::read_to_string(fname)
-        .expect("cannot read input file")
-        .par_split('\n')
-        .map(str::parse)
-        .filter(Result::is_ok)
-        .map(Result::unwrap)
-        .collect::<Vec<T>>();
+    tokens.par_iter().map(|s| s.parse().expect("invalid integer record")).collect()
+}
+
+#[allow(dead_code)]
+pub(crate) fn copy_input<T: Copy + Send + Sync>(input: &[T]) -> Vec<T> {
+    let grain = 1 + 8192 / std::mem::size_of::<T>().max(1);
+    parlay::internal::sequence_ops::tabulate_grained(input.len(), grain, |i| input[i])
+}
+
+/// Parse each PBBS record once. Filtering parse results would silently drop
+/// malformed records and force a second parse when gathering ERI survivors.
+#[allow(dead_code)]
+pub(crate) fn read_file_to_vec<T, P>(fname: P, header: &str) -> Vec<T>
+where
+    T: std::str::FromStr + Send,
+    T::Err: std::fmt::Debug,
+    P: AsRef<std::path::Path>,
+{
+    let text = fs::read_to_string(fname).expect("cannot read input file");
+    let (first, body) = text.split_once('\n').unwrap_or((&text, ""));
+    assert_eq!(first.trim(), header, "invalid input header");
+    body.par_lines()
+        .map(|line| line.trim().parse().expect("invalid input record"))
+        .collect()
 }
 
 #[allow(dead_code)]

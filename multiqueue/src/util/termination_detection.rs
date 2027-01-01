@@ -50,7 +50,7 @@ pub fn wait_to_terminate(data: &TerminationData) -> bool {
             data.idle_count.fetch_sub(1, Relaxed);
             return false;
         }
-        unsafe { core::arch::x86_64::_mm_pause(); }
+        core::arch::x86_64::_mm_pause();
         idle_count = data.idle_count.load(Relaxed);
     }
     true

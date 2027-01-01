@@ -40,9 +40,12 @@ impl<T: PrimInt> HashEq for DedupHelper<T>
     type KT = T;
     type RT = T;
 
-    fn hash(&self, a: Self::KT) -> usize { a.to_usize().unwrap() }
+    fn hash(&self, a: Self::KT) -> usize {
+        // C++ converts signed values modulo 2^64 before multiplication.
+        let x = a.to_u64().unwrap_or_else(|| a.to_i64().unwrap() as u64);
+        x.wrapping_mul(0xbf58_476d_1ce4_e5b9) as usize
+    }
     fn get_key(&self, a: Self::IT) -> Self::KT { a }
-    fn get_key_mut<'a>(&'a self, a: &'a mut Self::IT) -> &mut Self::KT { a }
     fn get_key_from_result(&self, a: Self::RT) -> Self::KT { a }
     fn equal(&self, a: Self::KT, b: Self::KT) -> bool { a.eq(&b) }
 }
@@ -53,7 +56,7 @@ impl<T: PrimInt> RCSHashEq for DedupHelper<T> where
     type KT = T;
     type RT = T;
 
-    fn init(&self, _r: &mut Self::RT, _inp: Self::IT) {}
+    fn init(&self, inp: T) -> T { inp }
     fn reduce(&self, s: &[Self::IT]) -> Self::RT { return s[0]; }
     fn update(&self, _r: &mut Self::RT, _inp: Self::IT) {}
 }
@@ -62,12 +65,22 @@ pub fn remove_duplicates<T>(inp: &[T], res: &mut Vec<T>)
 where
     T: PrimInt + Default + Send + Sync,
 {
+    remove_duplicates_with_phases(inp, res, |_| {})
+}
+
+pub fn remove_duplicates_with_phases<T>(
+    inp: &[T], res: &mut Vec<T>,
+    phase: impl FnMut(&'static str),
+)
+where
+    T: PrimInt + Default + Send + Sync,
+{
     let helper = DedupHelper { _p: PhantomData };
-    collect_reduce_sparse(inp, helper, res);
+    collect_reduce_sparse_with_phases(inp, helper, res, phase);
 }
 
 #[derive(Clone, Copy)]
-struct HistHelper<T, K> {
+pub(super) struct HistHelper<T, K> {
     _t: PhantomData<T>,
     _k: PhantomData<K>
 }
@@ -117,11 +130,23 @@ pub fn histogram_by_index<T, K>(
     num_buckets: usize,
     res: &mut Vec<T>
 ) where
-    T: PrimInt + Default + Send + Sync,
-    K: PrimInt + Default + Send + Sync,
+    T: PrimInt + Default + Send + Sync + 'static,
+    K: PrimInt + Default + Send + Sync + 'static,
+{
+    histogram_by_index_with_phases::<T, K>(inp, num_buckets, res, |_| {})
+}
+
+pub fn histogram_by_index_with_phases<T, K>(
+    inp: &[T],
+    num_buckets: usize,
+    res: &mut Vec<T>,
+    phase: impl FnMut(&'static str),
+) where
+    T: PrimInt + Default + Send + Sync + 'static,
+    K: PrimInt + Default + Send + Sync + 'static,
 {
     let helper = HistHelper::<T, K>::new();
-    collect_reduce(inp, helper, num_buckets, res);
+    collect_reduce_with_phases(inp, helper, num_buckets, res, phase);
 }
 
 
@@ -155,10 +180,6 @@ where
     fn hash(&self, a: Self::KT) -> usize { (self.hash_fn)(a) }
     fn get_key(&self, a: Self::IT) -> Self::KT { a }
 
-    fn get_key_mut<'a>(&'a self, a: &'a mut Self::RT) -> &mut Self::KT {
-        &mut a.0
-    }
-
     fn get_key_from_result(&self, a: Self::RT) -> Self::KT { a.0 }
     fn equal(&self, a: Self::KT, b: Self::KT) -> bool { a.eq(&b) }
 }
@@ -173,7 +194,7 @@ where
     type KT = T;
     type RT = (T, S);
 
-    fn init(&self, r: &mut Self::RT, _inp: Self::IT) { (*r).1 = S::one() }
+    fn init(&self, inp: T) -> (T, S) { (inp, S::one()) }
 
     fn reduce(&self, s: &[Self::IT]) -> Self::RT {
         (s[0], S::from(s.len()).unwrap())

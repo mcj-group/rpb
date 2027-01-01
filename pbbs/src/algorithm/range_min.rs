@@ -1,4 +1,3 @@
-use std::mem::MaybeUninit;
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -27,6 +26,7 @@ use std::mem::MaybeUninit;
 
 use std::sync::atomic::AtomicU32;
 use rayon::prelude::*;
+use enhanced_rayon::prelude::*;
 use num_traits::PrimInt;
 use num_traits::cast::{FromPrimitive, ToPrimitive};
 
@@ -61,7 +61,8 @@ impl<'a, T, F> RangeMin<'a, T, F> where
         let m = 1 + (n-1) / block_size;
         let depth = log2_up(m + 1);
         let mut table: Vec<_> = (0..depth)
-            .map(|_| vec![unsafe{MaybeUninit::uninit().assume_init()}; m])
+            .into_par_iter()
+            .map(|_| (0..m).into_par_iter().map(|_| T::zero()).collect::<Vec<_>>())
             .collect();
         let min_idx = |i: T, j: T| -> T {
             if (less)(
@@ -70,10 +71,9 @@ impl<'a, T, F> RangeMin<'a, T, F> where
             ) { j } else { i }
         };
         // minimums within each block
-        let l = n / block_size;
-        (&mut table[0][..l+1])
-            .into_par_iter()
+        table[0].par_iter_mut()
             .enumerate()
+            .with_gran(1)
             .for_each(|(i, ti)| {
                 let s = i * block_size;
                 let e = n.min(s + block_size);
@@ -91,9 +91,9 @@ impl<'a, T, F> RangeMin<'a, T, F> where
             tj[..m-dist].par_iter_mut().enumerate().for_each(|(i, t)|
                 *t = min_idx(tj_1[i], tj_1[i+dist])
             );
-            tj[m-dist..m].par_iter_mut().enumerate().for_each(|(i, t)|
-                *t = tj_1[i]
-            );
+            tj[m-dist..].par_iter_mut()
+                .zip(tj_1[m-dist..].par_iter())
+                .for_each(|(dst, src)| *dst = *src);
             dist *= 2;
         }
 
@@ -185,9 +185,9 @@ impl<'a, F> AtomU32RangeMin<'a, F> where
         let n = a.len();
         let m = 1 + (a.len() - 1) / block_size;
         let depth = log2_up(m + 1);
-        #[allow(invalid_value)]
         let mut table: Vec<_> = (0..depth)
-            .map(|_| vec![unsafe{MaybeUninit::uninit().assume_init()}; m])
+            .into_par_iter()
+            .map(|_| (0..m).into_par_iter().map(|_| 0u32).collect::<Vec<_>>())
             .collect();
 
         let min_idx = |i: u32, j: u32| -> u32 {
@@ -198,10 +198,9 @@ impl<'a, F> AtomU32RangeMin<'a, F> where
         };
 
         // minimums within each block
-        let l = n / block_size;
-        (&mut table[0][..l+1])
-            .into_par_iter()
+        table[0].par_iter_mut()
             .enumerate()
+            .with_gran(1)
             .for_each(|(i, ti)| {
                 let s = i * block_size;
                 let e = n.min(s + block_size);
@@ -219,9 +218,9 @@ impl<'a, F> AtomU32RangeMin<'a, F> where
             tj[..m-dist].par_iter_mut().enumerate().for_each(|(i, t)|
                 *t = min_idx(tj_1[i], tj_1[i+dist])
             );
-            tj[m-dist..m].par_iter_mut().enumerate().for_each(|(i, t)|
-                *t = tj_1[i]
-            );
+            tj[m-dist..].par_iter_mut()
+                .zip(tj_1[m-dist..].par_iter())
+                .for_each(|(dst, src)| *dst = *src);
             dist *= 2;
         }
 

@@ -55,24 +55,15 @@ pub fn run(alg: Algs, rounds: usize, ea: EdgeArray) -> (Vec<DefInt>, Duration) {
         Algs::INCREMENTAL => { incremental_sf::spanning_forest },
     };
 
-    let mut r = vec![];
-
-    let mean = time_loop(
-        "sf",
-        rounds,
-        Duration::new(1, 0),
-        || {},
-        || { r = sf(&ea); },
-        || {}
-    );
-    (r, mean)
+    time_loop("sf", rounds, Duration::from_secs(1), || sf(&ea))
 }
 
 fn main() {
     init!();
     let args = Args::parse();
     let g = read_edge_array_from_file(&args.ifname);
-    let (r, d) = run(args.algorithm, args.rounds, g);
+    let input = EdgeArray::new(io::copy_input(&g.es), g.num_rows, g.num_cols);
+    let (r, d) = run(args.algorithm, args.rounds, input);
 
     finalize!(
         args,

@@ -7,6 +7,10 @@ resolver = "2"
 edition = "2021"
 
 [workspace.dependencies]
-rayon   = "1.7.0"
+rayon = { path = "../instrumented-rayon" }
 num-traits = "0.2.15"
 clap = { version = "4.3.4", features = ["derive"] }
+
+[patch.crates-io]
+rayon = { path = "../instrumented-rayon" }
+rayon-core = { path = "../instrumented-rayon/rayon-core" }

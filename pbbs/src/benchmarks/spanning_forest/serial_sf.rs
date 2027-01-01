@@ -1,4 +1,3 @@
-use parlay::maybe_uninit_vec;
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -32,8 +31,7 @@ use crate::union_find::UnionFind;
 pub fn spanning_forest(ea: &EdgeArray) -> Vec<DefInt> {
     let n = ea.num_rows;
     let m = ea.non_zeros;
-    let mut n_inst = 0;
-    let mut st = maybe_uninit_vec![0; n];
+    let mut st = Vec::with_capacity(n);
     let mut uf = UnionFind::new(n);
 
     for i in 0..m {
@@ -41,9 +39,8 @@ pub fn spanning_forest(ea: &EdgeArray) -> Vec<DefInt> {
         let v = uf.find(ea[i].v as DefIntS);
         if u != v {
             uf.union_roots(u, v);
-            st[n_inst] = i as DefInt;
-            n_inst += 1;
+            st.push(i as DefInt);
         }
     }
-    st[..n_inst].to_vec()
+    st
 }

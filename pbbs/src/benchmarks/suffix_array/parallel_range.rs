@@ -27,13 +27,7 @@ use crate::suffix_array;
 
 use crate::DefChar;
 
-
-#[cfg(not(feature = "AW_safe"))]
-pub fn suffix_array(s: &[DefChar], r: &mut [crate::DefInt]) {
-    suffix_array::suffix_array(s, r);
-}
-
-#[cfg(feature = "AW_safe")]
-pub fn suffix_array(s: &[DefChar], r: &mut [crate::DefAtomInt]) {
-    suffix_array::atomic_suffix_array(s, r);
+pub fn suffix_array(s: &[DefChar]) -> Vec<crate::DefInt> {
+    let mut timer = crate::time_loop::diagnostics::PhaseTimer::new();
+    suffix_array::suffix_array_with_phases(s, |label| timer.next(label))
 }

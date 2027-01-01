@@ -25,13 +25,8 @@ use rayon::prelude::*;
 // SOFTWARE.
 // ============================================================================
 
-#[cfg(feature = "AW_safe")]
-use std::sync::atomic::AtomicBool;
-
 use crate::DefInt;
 use crate::{graph::EdgeArray};
-#[cfg(feature = "AW_safe")]
-use crate::ORDER;
 
 #[path="../../common/spec_for.rs"] mod spec_for;
 
@@ -39,6 +34,7 @@ use spec_for::{SpecFor, Reservation};
 
 
 pub fn maximal_matching(ea: &EdgeArray) -> Vec<DefInt> {
+    let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
     let n = std::cmp::max(ea.num_rows, ea.num_cols);
     let m = ea.non_zeros;
     let rs: Vec<Reservation> = (0..n)
@@ -46,38 +42,15 @@ pub fn maximal_matching(ea: &EdgeArray) -> Vec<DefInt> {
         .map(|_| Reservation::new())
         .collect();
 
-    #[cfg(not(feature = "AW_safe"))]
-    let matched: Vec<bool> = (0..n)
-        .into_par_iter()
-        .map(|_| false)
-        .collect();
-    #[cfg(feature = "AW_safe")]
-    let matched: Vec<AtomicBool> = (0..n)
-        .into_par_iter()
-        .map(|_| AtomicBool::new(false))
-        .collect();
-
-    #[cfg(not(feature = "AW_safe"))]
-    let matched_ptr = matched.as_ptr() as usize;
-
+    let mut flags: Vec<_> = (0..n).into_par_iter().map(|_| false).collect();
+    let matched = spec_for::PhaseArray::new(&mut flags);
     let reserve = |i: usize| -> bool {
         let (u, v) = (ea[i].u as usize, ea[i].v as usize);
-        let i = i as u32;
-        #[cfg(not(feature = "AW_safe"))]
-        if matched[u] || matched[v] || u == v { false }
-        else {
-            rs[u].reserve(i);
-            rs[v].reserve(i);
-            true
-        }
-        #[cfg(feature = "AW_safe")]
-        if matched[u].load(ORDER) || matched[v].load(ORDER) || u == v {
-            false
-        } else {
-            rs[u].reserve(i);
-            rs[v].reserve(i);
-            true
-        }
+        // SAFETY: The previous commit has joined. Reserve only reads flags.
+        if unsafe { matched.read(u) || matched.read(v) } || u == v { return false; }
+        rs[u].reserve(i as u32);
+        rs[v].reserve(i as u32);
+        true
     };
 
     let commit = |i: usize| -> bool {
@@ -86,15 +59,11 @@ pub fn maximal_matching(ea: &EdgeArray) -> Vec<DefInt> {
         if rs[v].check(i) {
             rs[v].reset();
             if rs[u].check(i) {
-                #[cfg(not(feature = "AW_safe"))]
+                // SAFETY: Only the winner at both endpoints writes. Resetting
+                // a reservation cannot grant it to another edge this round.
                 unsafe {
-                    (matched_ptr as *mut bool).add(u).write(true);
-                    (matched_ptr as *mut bool).add(v).write(true);
-                }
-                #[cfg(feature = "AW_safe")]
-                {
-                    matched[u].store(true, ORDER);
-                    matched[v].store(true, ORDER);
+                    matched.update(u, |flag| *flag = true);
+                    matched.update(v, |flag| *flag = true);
                 }
                 return true;
             }
@@ -103,26 +72,19 @@ pub fn maximal_matching(ea: &EdgeArray) -> Vec<DefInt> {
         return false;
     };
 
+    t.next("init");
     (0..m).spec_for(
         reserve,
         commit,
         10,
-        Some(1024),
-        Some(2048)
     ).unwrap();
 
+    t.next("speculative_for");
+    let flags: Vec<_> = rs.par_iter().map(|r| r.reserved()).collect();
     let mut matching_idx = vec![];
-    parlay::primitives::pack(
-        &rs
-            .par_iter()
-            .map(|r| r.get() as DefInt)
-            .collect::<Vec<DefInt>>(),
-        &rs
-            .par_iter()
-            .map(|r| r.reserved())
-            .collect::<Vec<bool>>(),
-        &mut matching_idx
-    );
+    parlay::primitives::pack_by(|i| rs[i].get(), &flags, &mut matching_idx);
 
+    t.next("pack");
+    crate::time_loop::diagnostics::progress("matches", matching_idx.len());
     matching_idx
 }

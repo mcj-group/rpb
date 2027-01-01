@@ -1,4 +1,5 @@
-use parlay::internal::integer_sort::integer_sort;
+use crate::time_loop::diagnostics::PhaseTimer;
+use parlay::internal::integer_sort::integer_sort_with_phases;
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -28,5 +29,6 @@ use parlay::internal::integer_sort::integer_sort;
 
 pub fn int_sort(inp: &[u32], bits: usize, dest: &mut Vec<u32>) {
     let get_key = |x| x;
-    integer_sort(inp, &get_key, bits, dest)
+    let mut timer = PhaseTimer::new();
+    integer_sort_with_phases(inp, &get_key, bits, dest, |label| timer.next(label))
 }

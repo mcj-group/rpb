@@ -1,4 +1,3 @@
-#[cfg(feature = "AW_safe")]
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -25,71 +24,68 @@
 // SOFTWARE.
 // ============================================================================
 
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use rayon::prelude::*;
 
 use crate::graph::Graph;
+use crate::time_loop::diagnostics::PhaseTimer;
+#[cfg(feature = "progress")]
+use crate::time_loop::diagnostics::progress;
 #[path="../../common/spec_for.rs"] mod spec_for;
 use spec_for::StatefulSpecFor;
 
 
+// As in MISstep, each speculative slot holds two single-word references.
+#[repr(C)]
 #[derive(Clone)]
-struct MISState {
+struct MISState<'a> {
     flag: u8,
+    flags: &'a spec_for::PhaseArray<'a, u8>,
+    graph: &'a Graph,
 }
 
 pub fn maximal_independent_set(g: &Graph) -> Vec<u8> {
-    let n = g.n;
-    #[cfg(not(feature = "AW_safe"))]
-    let flags: Vec<u8> = (0..n)
-        .into_par_iter()
-        .map(|_| 0)
-        .collect();
-    #[cfg(feature = "AW_safe")]
-    let flags: Vec<AtomicU8> = (0..n)
-        .into_par_iter()
-        .map(|_| AtomicU8::new(0))
-        .collect();
-    #[cfg(not(feature = "AW_safe"))]
-    let flags_ptr = flags.as_ptr() as usize;
-
-    let reserve = |i: usize, s: &mut MISState| -> bool {
+    let timer = PhaseTimer::new();
+    let mut flags: Vec<u8> = (0..g.n).into_par_iter().map(|_| 0).collect();
+    let view = spec_for::PhaseArray::new(&mut flags);
+    // Only the separate progress build counts visits. Active IDs are unique
+    // within a round, so there is no shared counter in the neighbor loop.
+    #[cfg(feature = "progress")]
+    let mut visits = vec![0usize; g.n];
+    #[cfg(feature = "progress")]
+    let counts = spec_for::PhaseArray::new(&mut visits);
+    let reserve = |i: usize, s: &mut MISState| {
         s.flag = 1;
-        let v = g.index(i);
+        let v = s.graph.index(i);
+        #[cfg(feature = "progress")]
+        let mut examined = 0;
         for j in 0..v.degree {
+            #[cfg(feature = "progress")]
+            { examined += 1; }
             let ngh = v.neighbors[j] as usize;
             if ngh < i {
-                #[cfg(not(feature = "AW_safe"))]
-                let f = flags[ngh];
-                #[cfg(feature = "AW_safe")]
-                let f = flags[ngh].load(Relaxed);
-
-                if f == 1 { s.flag = 2; return true; }
-                else if f == 0 { s.flag = 0; }
+                // SAFETY: All commits joined before the read-only reserve phase.
+                match unsafe { s.flags.read(ngh) } {
+                    1 => { s.flag = 2; break; }
+                    0 => s.flag = 0,
+                    _ => {}
+                }
             }
         }
+        #[cfg(feature = "progress")]
+        // SAFETY: The only writer for vertex i in this reserve phase is this call.
+        unsafe { counts.update(i, |n| *n += examined); }
         true
     };
-
-    let commit = |i: usize, s: &mut MISState| -> bool {
-        #[cfg(not(feature = "AW_safe"))]
-        unsafe { (flags_ptr as *mut u8).add(i).write(s.flag); }
-        #[cfg(feature = "AW_safe")]
-        { flags[i].store(s.flag, Relaxed); }
+    let commit = |i: usize, s: &mut MISState| {
+        // SAFETY: Each active vertex ID occurs once and reserve has joined.
+        unsafe { s.flags.update(i, |value| *value = s.flag); }
         s.flag > 0
     };
 
-    (0..n).stateful_spec_for(
-        reserve,
-        commit,
-        MISState { flag: 0 },
-        20,
-        Some(64),
-        Some(256)
-    ).expect("failed speculative for");
-
-    #[cfg(not(feature = "AW_safe"))]
-    return flags;
-    #[cfg(feature = "AW_safe")]
-    return flags.into_par_iter().map(|f| f.load(Relaxed)).collect();
+    let state = MISState { flag: 0, flags: &view, graph: g };
+    (0..g.n).stateful_spec_for(reserve, commit, state, 20, Some(timer))
+        .expect("failed speculative for");
+    #[cfg(feature = "progress")]
+    progress("neighbor_visits", visits.iter().sum());
+    flags
 }

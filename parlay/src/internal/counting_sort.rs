@@ -1,4 +1,4 @@
-use std::mem::size_of;
+use std::mem::{size_of, MaybeUninit};
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -25,124 +25,112 @@ use std::mem::size_of;
 // SOFTWARE.
 // ============================================================================
 
-use rayon;
+use enhanced_rayon::prelude::*;
 use rayon::prelude::*;
 use num_traits::cast::ToPrimitive;
 
-use crate::{DefInt, maybe_uninit_vec};
+use crate::{DefInt, Sequence};
 use crate::internal::sequence_ops::scan_inplace;
 
 const SEQ_THRESHOLD: usize = 8192;
 
+// Limit each scatter to the ranges computed during counting. A delayed key
+// may use interior mutability, so even a safe Fn can change between passes.
+const KEY_CHANGED: &str = "counting sort: bucket exceeded its count";
 
-fn seq_count_<T: Copy, F: ToPrimitive>(
-    inp: &[T],
-    keys: &[F],
+fn seq_count_<F: ToPrimitive>(
+    keys: &(impl Sequence<Item = F> + ?Sized),
+    range: std::ops::Range<usize>,
     counts: &mut [DefInt],
-    num_buckets: usize
 ) {
-    let n = inp.len();
-    // local counts to avoid false sharing
-    let mut lcnt = vec![0; num_buckets];
-    keys[..n]
-        .iter()
-        .for_each(|k| {
-            let k = k.to_usize().unwrap();
-            debug_assert!(k < num_buckets);
-            lcnt[k] += 1;
-        });
-    counts[..num_buckets]
-        .iter_mut()
-        .zip(lcnt.iter())
-        .for_each(|(a, b)| *a = *b);
+    for i in range {
+        counts[keys.at(i).to_usize().unwrap()] += 1;
+    }
 }
 
-fn seq_write_<T: Copy, F: ToPrimitive>(
-    inp: &[T],
-    keys: &[F],
+/// # Safety
+/// Each offset must address a disjoint writable range of the given count.
+/// All ranges must stay valid for the duration of this block's scatter.
+unsafe fn seq_write_<T: Copy, F: ToPrimitive>(
+    inp: &(impl Sequence<Item = T> + ?Sized),
+    keys: &(impl Sequence<Item = F> + ?Sized),
+    range: std::ops::Range<usize>,
     offsets: &[usize],
-    num_buckets: usize,
+    counts: &[DefInt],
 ) {
-    let mut local_offsets = maybe_uninit_vec![0; num_buckets];
-    local_offsets
-        .iter_mut()
-        .zip(offsets.iter())
-        .for_each(|(a, b)| *a = *b);
-    inp
-        .iter()
-        .zip(keys.iter())
-        .for_each(|(i, k)| {
-            let k = k.to_usize().unwrap();
-            // reading a raw_pointer
-            unsafe {
-                *(local_offsets[k] as *mut T) = *i;
-            }
-            local_offsets[k] += size_of::<T>();
-        });
-}
-
-fn seq_write_down_<T: Copy, F: ToPrimitive>(
-    inp: &[T],
-    out: &mut [T],
-    keys: &[F],
-    offsets: &mut [DefInt]
-) {
-    inp
-        .iter()
-        .zip(keys.iter())
-        .for_each(|(i, k)| {
-            let k = k.to_usize().unwrap();
-            offsets[k] -= 1;
-            out[offsets[k] as usize] = *i;
-        });
+    let mut buckets: Vec<_> = offsets.iter().zip(counts).map(|(&ptr, &len)| {
+        // SAFETY: The caller partitions the output by block and bucket.
+        unsafe { std::slice::from_raw_parts_mut(ptr as *mut MaybeUninit<T>, len as usize) }
+    }).collect();
+    for i in range {
+        let k = keys.at(i).to_usize().unwrap();
+        let slot = buckets[k].split_off_first_mut().expect(KEY_CHANGED);
+        // Match Parlay's 64-byte lookahead on the target architecture.
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            let next = slot.as_mut_ptr().cast::<i8>().wrapping_add(64);
+            // SAFETY: SSE is baseline on x86-64. This is a non-faulting hint,
+            // with no Rust dereference of the lookahead address.
+            unsafe { _mm_prefetch(next, _MM_HINT_T0); }
+        }
+        slot.write(inp.at(i));
+    }
 }
 
 pub(crate) fn seq_count_sort_<T: Copy, F: ToPrimitive>(
-    inp: &[T],
-    out: &mut [T],
-    keys: &[F],
-    counts: &mut [DefInt],
-    num_buckets: usize
+    inp: &(impl Sequence<Item = T> + ?Sized),
+    out: &mut [MaybeUninit<T>],
+    keys: &(impl Sequence<Item = F> + ?Sized),
+    offsets: &mut [DefInt],
 ) {
-    seq_count_(inp, keys, counts, num_buckets);
-
-    // generate offsets
-    let mut s = 0;
-    counts[..num_buckets]
-        .iter_mut()
-        .for_each(|c| {
-            s += *c;
-            *c = s;
-        });
-
-    // send to destination
-    seq_write_down_(inp, out, keys, counts);
+    let n = out.len();
+    let mut remaining = vec![0; offsets.len()];
+    seq_count_(keys, 0..n, &mut remaining);
+    let mut sum = 0;
+    for (end, count) in offsets.iter_mut().zip(&remaining) {
+        sum += count;
+        *end = sum;
+    }
+    for i in (0..n).rev() {
+        let k = keys.at(i).to_usize().unwrap();
+        remaining[k] = remaining[k].checked_sub(1).expect(KEY_CHANGED);
+        offsets[k] -= 1;
+        out[offsets[k] as usize].write(inp.at(i));
+    }
 }
 
 pub fn seq_count_sort<T: Copy, F: ToPrimitive>(
-    inp: &[T],
-    out: &mut [T],
-    keys: &[F],
-    num_buckets: usize
-) -> Vec<DefInt>
-{
-    let mut counts = maybe_uninit_vec![0; num_buckets+1];
-    seq_count_sort_(inp, out, keys, &mut counts, num_buckets);
-    counts[num_buckets] = inp.len() as DefInt;
-    return counts;
+    inp: &(impl Sequence<Item = T> + ?Sized),
+    out: &mut [MaybeUninit<T>],
+    keys: &(impl Sequence<Item = F> + ?Sized),
+    num_buckets: usize,
+) -> Vec<DefInt> {
+    let n = out.len();
+    assert_eq!(inp.len(), n);
+    assert_eq!(keys.len(), n);
+    assert!(n <= DefInt::MAX as usize);
+    let mut offsets = vec![0; num_buckets + 1];
+    seq_count_sort_(inp, out, keys, &mut offsets[..num_buckets]);
+    offsets[num_buckets] = n as DefInt;
+    offsets
 }
 
-fn count_sort_helper<T, F>(
-    inp: &[T],
-    out: &mut [T],
-    keys: &[F],
+pub(super) fn count_sort_with_skip<T, F>(
+    inp: &(impl Sequence<Item = T> + Sync + ?Sized),
+    out: &mut [MaybeUninit<T>],
+    keys: &(impl Sequence<Item = F> + Sync + ?Sized),
     num_buckets: usize,
-    _parallelism: f32
+    _parallelism: f32,
+    skip_if_one: bool,
 ) -> (Vec<DefInt>, bool) where
     T: Copy + Send + Sync,
-    F: ToPrimitive + Sync,
+    F: ToPrimitive,
 {
-    let n = inp.len();
+    let n = out.len();
+    assert_eq!(inp.len(), n);
+    assert_eq!(keys.len(), n);
+    assert!(n <= DefInt::MAX as usize);
     if n == 0 { return (vec![], false); }
     let num_threads = rayon::current_num_threads();
 
@@ -152,83 +140,100 @@ fn count_sort_helper<T, F>(
         return (seq_count_sort(inp, out, keys, num_buckets), false);
     }
 
-    let block_size = ((n - 1) / num_blocks) + 1;
-    let m = num_blocks * num_buckets;
+    let block_size = n.div_ceil(num_blocks);
+    let m = num_blocks.checked_mul(num_buckets).unwrap();
+    let mut counts = Vec::<DefInt>::with_capacity(m);
 
-    let mut counts = maybe_uninit_vec![0; m];
-
-    counts
+    counts.spare_capacity_mut()[..m]
         .par_chunks_mut(num_buckets)
-        .zip(inp.par_chunks(block_size))
-        .zip(keys.par_chunks(block_size))
-        .for_each(|((cnt_chunk, inp_chunk), keys_chunk)| {
-            seq_count_(inp_chunk, keys_chunk, cnt_chunk, num_buckets);
+        .enumerate()
+        .with_gran(1)
+        .for_each(|(block, row)| {
+            let start = (block * block_size).min(n);
+            // Count locally to avoid false sharing between adjacent rows.
+            let mut local = vec![0; num_buckets];
+            seq_count_(keys, start..n.min(start + block_size), &mut local);
+            for (slot, count) in row.iter_mut().zip(local) {
+                slot.write(count);
+            }
         });
+    // SAFETY: Each block initialized one full, disjoint row.
+    unsafe { counts.set_len(m); }
 
-    // aggregate blocks counts and calculate offsets
-    let mut bucket_offsets = maybe_uninit_vec![0; num_buckets + 1];
-    bucket_offsets[..num_buckets]
+    // Parlay schedules bucket reductions and offset columns at the same grain.
+    let bucket_grain = 1 + 1024 / num_blocks;
+    let mut bucket_offsets = Vec::<DefInt>::with_capacity(num_buckets + 1);
+    bucket_offsets.spare_capacity_mut()[..num_buckets]
         .par_iter_mut()
         .enumerate()
-        .for_each(
-            |(i, dst)| {
-                let mut v = 0;
-                for j in 0..num_blocks {v += counts[j * num_buckets + i];}
-                *dst = v;
-            }
-        );
-    bucket_offsets[num_buckets] = 0;
+        .with_gran(bucket_grain)
+        .for_each(|(i, slot)| {
+            let mut v = 0;
+            for j in 0..num_blocks { v += counts[j * num_buckets + i]; }
+            slot.write(v);
+        });
+    // SAFETY: Each bucket wrote its total before the join.
+    unsafe { bucket_offsets.set_len(num_buckets); }
+    bucket_offsets.push(0);
+
+    // Only callers that can keep using the input may skip the scatter.
+    let one_bucket = skip_if_one && bucket_offsets[..num_buckets].contains(&(n as DefInt));
 
     // scan (prefix sum) on offsets array
     let _t = scan_inplace(&mut bucket_offsets, false, |a, b| a + b);
     debug_assert_eq!(_t as usize, n);
 
+    if one_bucket { return (bucket_offsets, true); }
+
     // calculate destination offsets
-    let dest_offsets = maybe_uninit_vec![0usize; num_blocks * num_buckets];
+    let mut dest_offsets = Vec::<usize>::with_capacity(m);
+    let dst = dest_offsets.as_mut_ptr() as usize;
+    let out_base = out.as_mut_ptr() as usize;
 
     bucket_offsets[..num_buckets]
         .par_iter()
         .enumerate()
+        .with_gran(bucket_grain)
         .for_each(|(i, bo)| {
-            let mut v = *bo as usize * size_of::<T>() + out.as_ptr() as usize;
+            let mut v = out_base + *bo as usize * size_of::<T>();
             for j in 0..num_blocks {
-                unsafe {
-                    (dest_offsets.as_ptr() as *mut usize)
-                        .add(j * num_buckets + i)
-                        .write(v);
-                }
-                v += counts[j * num_buckets + i] as usize * size_of::<T>();
+                let idx = j * num_buckets + i;
+                // SAFETY: Each iteration owns column i, and idx is below m.
+                unsafe { (dst as *mut usize).add(idx).write(v); }
+                v += counts[idx] as usize * size_of::<T>();
             }
         });
+    // SAFETY: All columns have finished, including entries with zero counts.
+    unsafe { dest_offsets.set_len(m); }
 
-    // write the results in destination
-    inp
-        .par_chunks(block_size)
-        .zip(keys.par_chunks(block_size))
-        .zip(dest_offsets.par_chunks(num_buckets))
-        .for_each(|((inp_chunk, keys_chunk), dest_chunk)| {
-            seq_write_(inp_chunk, keys_chunk, dest_chunk, num_buckets);
+    // Each block consumes exactly as many slots as it counted. Checking
+    // each bucket's capacity therefore also guarantees full initialization.
+    dest_offsets.par_chunks(num_buckets)
+        .zip(counts.par_chunks(num_buckets))
+        .enumerate()
+        .with_gran(1)
+        .for_each(|(block, (offsets, row))| {
+            let start = (block * block_size).min(n);
+            let range = start..n.min(start + block_size);
+            // SAFETY: Prefix sums give each (block, bucket) a disjoint
+            // range in out, sized by the corresponding entry in row.
+            unsafe { seq_write_(inp, keys, range, offsets, row); }
         });
 
     return (bucket_offsets, false);
 }
 
+/// Always scatter, including when all keys belong to one bucket.
+/// A completed scatter initializes every slot in `out`.
 pub fn count_sort<T, F>(
-    inp: &[T],
-    out: &mut [T],
-    keys: &[F],
+    inp: &(impl Sequence<Item = T> + Sync + ?Sized),
+    out: &mut [MaybeUninit<T>],
+    keys: &(impl Sequence<Item = F> + Sync + ?Sized),
     num_buckets: usize,
     parallelism: f32
 ) -> (Vec<DefInt>, bool) where
     T: Copy + Send + Sync,
-    F: ToPrimitive + Sync,
+    F: ToPrimitive,
 {
-    #[cfg(feature = "AW_safe")]
-    eprintln!("AW_safe cannot be used with count_sort for now. \
-        Switched to unsafe AW.");
-
-    let n = inp.len();
-    debug_assert_eq!(n, out.len());
-    debug_assert_eq!(n, keys.len());
-    count_sort_helper(inp, out, keys, num_buckets, parallelism)
+    count_sort_with_skip(inp, out, keys, num_buckets, parallelism, false)
 }

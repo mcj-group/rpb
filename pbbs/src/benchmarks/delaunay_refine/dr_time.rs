@@ -53,16 +53,11 @@ pub fn run(
         Algs::INCREMENTAL => incremental::refine,
     };
 
-    let mut r = Triangles { p: vec![], t: vec![] };
-    let mean = time_loop(
-        "dr",
-        rounds,
-        Duration::new(1, 0),
-        || {},
-        || { f(tris, &mut r); },
-        || {}
-    );
-    (r, mean)
+    time_loop("dr", rounds, Duration::from_secs(1), || {
+        let mut result = Triangles::new(Vec::new(), Vec::new());
+        f(tris, &mut result);
+        result
+    })
 }
 
 fn main() {
@@ -72,5 +67,5 @@ fn main() {
     let (r, d) = run(args.algorithm, args.rounds, &tris);
 
     if !args.ofname.is_empty() { write_triangles_to_file(&r, args.ofname); }
-    println!("{:?}", d);
+    println!("mean_seconds: {:.9}", d.as_secs_f64());
 }

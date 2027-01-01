@@ -32,39 +32,31 @@ use std::time::Duration;
 #[path ="../../common/io.rs"] mod io;
 
 use dedup::parlay_hash;
-use io::{read_big_file_to_vec, write_slice_to_file_seq};
+use io::{integer_tokens, parse_integers, write_slice_to_file_seq};
 
 define_args!(Algs::PARHASH);
 define_algs!((PARHASH, "parhash"));
 
-pub fn run(alg: Algs, rounds: usize, arr: &[u32]) -> (Vec<u32>, Duration) {
+pub fn run(alg: Algs, rounds: usize, arr: &[i32]) -> (Vec<i32>, Duration) {
     let f = match alg {
         Algs::PARHASH => {parlay_hash::dedup},
     };
 
-    let mut r = vec![];
-    let r_ptr = &r as *const Vec<u32> as usize;
-
-    let mean = time_loop(
-        "dedup",
-        rounds,
-        Duration::new(1, 0),
-        || { unsafe { *(r_ptr as *mut Vec<u32>).as_mut().unwrap() = vec![]; } },
-        || { f(&arr, &mut r); },
-        || {}
-    );
-    (r, mean)
+    #[cfg(feature = "AW_safe")]
+    eprintln!("Warning: AW_safe does not cover counting-sort scatter writes.");
+    time_loop("dedup", rounds, Duration::from_secs(1), || {
+        let mut result = Vec::new();
+        f(arr, &mut result);
+        result
+    })
 }
 
 fn main() {
     init!();
     let args = Args::parse();
-    let mut arr = Vec::new();
-    read_big_file_to_vec(
-        &args.ifname,
-        Some { 0: |w: &[&str]| {debug_assert_eq!(w[0], "sequenceInt")} },
-        &mut arr
-    );
+    let text = std::fs::read_to_string(&args.ifname).expect("cannot read input file");
+    let tokens = integer_tokens(&text);
+    let arr = parse_integers(&tokens);
     let (r, d) = run(args.algorithm, args.rounds, &arr);
 
     finalize!(

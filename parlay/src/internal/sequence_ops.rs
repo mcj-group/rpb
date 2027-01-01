@@ -1,4 +1,3 @@
-use std::slice::from_raw_parts;
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -26,6 +25,31 @@ use std::slice::from_raw_parts;
 // ============================================================================
 
 use rayon::prelude::*;
+use enhanced_rayon::prelude::*;
+
+pub fn copy_chunks<T: Copy + Send + Sync>(src: &[T], dst: &mut [T]) {
+    assert_eq!(src.len(), dst.len());
+    let chunk = (1024 * std::mem::size_of::<usize>() / std::mem::size_of::<T>().max(1)).max(1);
+    dst.par_chunks_mut(chunk)
+        .zip(src.par_chunks(chunk))
+        .with_gran(1)
+        .for_each(|(to, from)| to.copy_from_slice(from));
+}
+
+/// Generate one value per task index with explicit loop granularity.
+pub fn tabulate_grained<T, F>(n: usize, grain: usize, f: F) -> Vec<T>
+where
+    T: Send + Sync,
+    F: Fn(usize) -> T + Send + Sync,
+{
+    let mut out = Vec::<T>::with_capacity(n);
+    out.spare_capacity_mut()[..n].par_iter_mut().enumerate()
+        .with_gran(grain)
+        .for_each(|(i, slot)| { slot.write(f(i)); });
+    // SAFETY: All n tasks joined and each initialized its own slot.
+    unsafe { out.set_len(n); }
+    out
+}
 
 static _LOG_BLOCK_SIZE: usize = 10;
 pub static _BLOCK_SIZE: usize = 1 << _LOG_BLOCK_SIZE;
@@ -49,29 +73,41 @@ pub fn reduce_serial<T, F>(arr: &[T], op: F) -> T where
     r
 }
 
-/// reduce array `arr` using a binary associative operator `op` in parallel
-pub fn reduce<T, F>(arr: &[T], op: F) -> T where
-    T: Default + Copy + Send + Sync,
-    F: Fn(T, T) -> T + Clone + Send + Sync,
+/// Reduce a nonempty indexed sequence, matching Parlay's block sizes.
+/// Starting from the first item preserves the leftmost winner on ties.
+pub fn reduce_by<T, G, F>(n: usize, get: G, op: F) -> T
+where
+    T: Copy + Send + Sync,
+    G: Fn(usize) -> T + Sync + Send,
+    F: Fn(T, T) -> T + Sync + Send,
 {
-    let n = arr.len();
+    assert!(n != 0);
     let block_size = _BLOCK_SIZE.max(4 * (n as f64).sqrt().ceil() as usize);
-    let l = num_blocks(n, block_size);
-    match l {
-        0 => T::default(),
-        1 => reduce_serial(arr, op),
-        _ => {
-            // break into blocks and calculate prefix sum of each block
-            let sums: Vec<T> = arr
-                .par_chunks(block_size)
-                .map(|chunk| {
-                    reduce_serial(chunk, op.clone())
-                }).collect();
+    let blocks = num_blocks(n, block_size);
+    let block = |i: usize| {
+        let start = i * block_size;
+        (start..n.min(start + block_size)).map(&get).reduce(&op).unwrap()
+    };
+    if blocks == 1 { return block(0); }
+    let sums = tabulate_grained(blocks, 1, block);
+    reduce_nonempty(&sums, op)
+}
 
-            // calculate prefix sum of the block sums
-            reduce(&sums, op)
-        },
-    }
+// Use a slice for recursive calls so the generator type stops changing.
+fn reduce_nonempty<T, F>(arr: &[T], op: F) -> T
+where
+    T: Copy + Send + Sync,
+    F: Fn(T, T) -> T + Sync + Send,
+{
+    reduce_by(arr.len(), |i| arr[i], op)
+}
+
+pub fn reduce<T, F>(arr: &[T], op: F) -> T
+where
+    T: Default + Copy + Send + Sync,
+    F: Fn(T, T) -> T + Sync + Send,
+{
+    if arr.is_empty() { T::default() } else { reduce_nonempty(arr, op) }
 }
 
 /// scan operation on `arr` using a binary associative operator `op` in serial
@@ -99,7 +135,7 @@ pub fn scan_serial<T, F>(
             .iter()
             .zip(out.iter_mut())
             .for_each(|(x, y)| {
-                let t = *x; // to work when inp == out
+                let t = *x;
                 *y = r;
                 r = op(r, t);
             });
@@ -118,8 +154,27 @@ pub fn scan_serial_inplace<T, F>(
     T: Copy + Clone,
     F: Fn(T, T) -> T,
 {
-    let inp_shadow = unsafe { from_raw_parts(inp.as_ptr(), inp.len()) };
-    scan_serial(inp_shadow, inp, offset, inclusive, op)
+    let mut sum = offset;
+    for x in inp {
+        let prev = sum;
+        sum = op(prev, *x);
+        *x = if inclusive { sum } else { prev };
+    }
+    sum
+}
+
+// Compute the starting offset of each block before writing any output.
+fn scan_block_offsets<T, F>(inp: &[T], op: &F) -> (Vec<T>, T)
+where
+    T: Default + Copy + Send + Sync,
+    F: Fn(T, T) -> T + Clone + Send + Sync,
+{
+    let mut sums = tabulate_grained(num_blocks(inp.len(), _BLOCK_SIZE), 1, |i| {
+        let start = i * _BLOCK_SIZE;
+        reduce_serial(&inp[start..inp.len().min(start + _BLOCK_SIZE)], op.clone())
+    });
+    let total = scan_serial_inplace(&mut sums, T::default(), false, op.clone());
+    (sums, total)
 }
 
 /// scan operation on `arr` using a binary associative operator `op` in parallel
@@ -136,19 +191,12 @@ where
         return scan_serial(inp, out, T::default(), inclusive, op);
     }
 
-    // break into blocks and calculate prefix sum of each block
-    let mut sums: Vec<T> = inp
-        .par_chunks(_BLOCK_SIZE).map(|chunk| {
-            reduce_serial(chunk, op.clone())
-        }).collect();
-
-    // perform a scan on block sums to get the each block's offset
-    let blk_offset =
-        scan_serial_inplace(&mut sums, T::default(), false, op.clone());
+    let (sums, blk_offset) = scan_block_offsets(inp, &op);
 
     // scan each block in parallel with its offset
     (inp.par_chunks(_BLOCK_SIZE), out.par_chunks_mut(_BLOCK_SIZE), sums)
         .into_par_iter()
+        .with_gran(1)
         .for_each(|(in_chunk, l_out, sum)| {
             scan_serial(in_chunk, l_out, sum, inclusive, op.clone());
         });
@@ -163,8 +211,18 @@ where
     T: Default + Send + Sync + Clone + Copy,
     F: Fn(T, T) -> T + Clone + Send + Sync,
 {
-    let inp_shadow = unsafe { from_raw_parts(inp.as_ptr(), inp.len()) };
-    scan_(inp_shadow, inp, inclusive, op)
+    if num_blocks(inp.len(), _BLOCK_SIZE) <= 2 {
+        return scan_serial_inplace(inp, T::default(), inclusive, op);
+    }
+
+    let (sums, total) = scan_block_offsets(inp, &op);
+    inp.par_chunks_mut(_BLOCK_SIZE)
+        .zip(sums.par_iter())
+        .with_gran(1)
+        .for_each(|(chunk, &offset)| {
+            scan_serial_inplace(chunk, offset, inclusive, op.clone());
+        });
+    total
 }
 
 /// Counts the number of elements in `arr` that are true in serial

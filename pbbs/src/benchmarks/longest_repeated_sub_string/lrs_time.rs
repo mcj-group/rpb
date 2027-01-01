@@ -53,23 +53,14 @@ pub fn run(
         Algs::Doubling => {doubling::lrs},
     };
 
-    let mut r = (0, 0, 0);
-
-    let mean = time_loop(
-        "lrs",
-        rounds,
-        Duration::new(1, 0),
-        || {},
-        || { r = f(&inp); },
-        || {}
-    );
-    (r, mean)
+    time_loop("lrs", rounds, Duration::from_secs(2), || f(inp))
 }
 
 fn main() {
     init!();
     let args = Args::parse();
-    let arr = chars_from_file(&args.ifname, false).unwrap();
+    let bytes = chars_from_file(&args.ifname, false).unwrap();
+    let arr = io::copy_input(&bytes);
     let ((len, loc1, loc2), d) = run(args.algorithm, args.rounds, &arr);
 
     let out = format!("len:{len}\tloc1:{loc1}\tloc2:{loc2}");
@@ -77,5 +68,5 @@ fn main() {
         chars_to_file(out.as_bytes(), args.ofname).unwrap();
     } else { println!("{}", out); }
 
-    println!("{:?}", d);
+    println!("mean_seconds: {:.9}", d.as_secs_f64());
 }

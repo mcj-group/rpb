@@ -25,15 +25,25 @@ use crate::internal::merge::merge_into;
 // SOFTWARE.
 // ============================================================================
 
-use crate::maybe_uninit_vec;
+use std::mem::MaybeUninit;
 
 use crate::internal::quick_sort::insertion_sort;
 
 const MERGE_SORT_BASE: usize = 48;
 
+/// Reborrow an initialized slice as a sort destination.
+///
+/// # Safety
+/// The caller must keep every slot initialized, even if a comparison panics.
+pub(super) unsafe fn as_uninit_slice_mut<T: Copy>(slice: &mut [T]) -> &mut [MaybeUninit<T>] {
+    // SAFETY: MaybeUninit<T> has T's layout and the borrow remains exclusive.
+    unsafe { std::slice::from_raw_parts_mut(slice.as_mut_ptr().cast(), slice.len()) }
+}
+
+/// Sort into `inp` when in place, otherwise initialize all of `out`.
 pub(crate) fn merge_sort_<T, F>(
     inp: &mut [T],
-    out: &mut [T],
+    out: &mut [MaybeUninit<T>],
     less: F,
     inplace: bool
 ) where
@@ -41,9 +51,10 @@ pub(crate) fn merge_sort_<T, F>(
     F: Fn(T, T) -> bool + Clone + Send,
 {
     let n = inp.len();
+    assert_eq!(out.len(), n);
     if n < MERGE_SORT_BASE {
         insertion_sort(inp, less);
-        if !inplace { out.iter_mut().zip(inp.iter()).for_each(|(o, i)| *o = *i); }
+        if !inplace { out.write_copy_of_slice(inp); }
     } else {
         let m = n / 2;
         let (l_inp, r_inp) = inp.split_at_mut(m);
@@ -55,7 +66,11 @@ pub(crate) fn merge_sort_<T, F>(
         else { l(); r(); }
 
         if inplace {
-            merge_into(&out[0..m], &out[m..n], inp, less);
+            // SAFETY: Both out-of-place children finished writing their halves.
+            let out = unsafe { out.assume_init_ref() };
+            // SAFETY: The merge only writes valid copies, never empty slots.
+            let dest = unsafe { as_uninit_slice_mut(inp) };
+            merge_into(&out[..m], &out[m..], dest, less);
         } else {
             merge_into(&inp[0..m], &inp[m..n], out, less);
         }
@@ -70,12 +85,13 @@ where
     let n = inp.len();
     if n < MERGE_SORT_BASE { insertion_sort(inp, less);}
     else {
-        let mut out = maybe_uninit_vec![inp[0]; n];
+        let mut out = Box::<[T]>::new_uninit_slice(n);
         merge_sort_(inp, &mut out, less, true);
     }
 }
 
-pub fn merge_sort<T, F>(inp: &mut [T], out: &mut [T], less: F)
+/// Stably sort `inp` into an equally sized `out`, initializing every slot.
+pub fn merge_sort<T, F>(inp: &mut [T], out: &mut [MaybeUninit<T>], less: F)
 where
     T: Copy + Send + Sync,
     F: Fn(T, T) -> bool + Clone + Send,

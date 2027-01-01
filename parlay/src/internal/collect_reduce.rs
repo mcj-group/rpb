@@ -29,8 +29,9 @@ use rayon::prelude::*;
 use num_traits::{PrimInt, ToPrimitive};
 
 use crate::primitives::flatten_by_val;
+use super::sequence_ops::tabulate_grained;
 use crate::utilities::{log2_up, hash64};
-use crate::{maybe_uninit_vec, DefInt, Timer};
+use crate::{delayed_tabulate, DefInt};
 use crate::internal::counting_sort::count_sort;
 use crate::internal::integer_sort::integer_sort_;
 
@@ -46,10 +47,6 @@ pub trait HashEq {
 
     fn hash(&self, _a: Self::KT) -> usize { todo!() }
     fn get_key(&self, _a: Self::IT) -> Self::KT { todo!() }
-
-    fn get_key_mut<'a>(&'a self, _a: &'a mut Self::RT) -> &mut Self::KT {
-        todo!()
-    }
 
     fn get_key_from_result(&self, _a: Self::RT) -> Self::KT { todo!() }
     fn equal(&self, _a: Self::KT, _b: Self::KT) -> bool { todo!() }
@@ -180,38 +177,61 @@ pub fn collect_reduce_few<T, HEQ>(
     <HEQ as HashEq>::KT: PrimInt + Default + Send + Sync,
     <HEQ as RCHashEq>::KT: PrimInt + Default + Send + Sync,
 {
+    collect_reduce_few_with_phases(inp, helper, num_buckets, res, |_| {})
+}
+
+pub fn collect_reduce_few_with_phases<T, HEQ>(
+    inp: &[T],
+    helper: HEQ,
+    num_buckets: usize,
+    res: &mut Vec<T>,
+    mut phase: impl FnMut(&'static str),
+) where
+    T: PrimInt + Send + Sync + Default,
+    HEQ: RCHashEq<IT=T> + HashEq<IT=T> + Send + Sync + Copy + Clone,
+    <HEQ as HashEq>::KT: PrimInt + Default + Send + Sync,
+    <HEQ as RCHashEq>::KT: PrimInt + Default + Send + Sync,
+{
     let n = inp.len();
     let num_threads = rayon::current_num_threads();
+    if num_buckets == 0 {
+        assert!(inp.is_empty());
+        res.clear();
+        phase("sequential_reduce");
+        return;
+    }
     let num_blocks = (4*num_threads).min(n/num_buckets/64) + 1;
 
     // if insufficient parallelism, do sequentially
     if n < CR_SEQ_THR || num_blocks == 1 || num_threads == 1 {
         seq_collect_reduce(inp, helper, num_buckets, res);
+        phase("sequential_reduce");
         return;
     }
 
     // partial results for each block
-    let block_size = ((n - 1) / num_blocks) + 1;
-    let mut out: Vec<Vec<T>> = maybe_uninit_vec![vec![]; num_blocks];
-    out
-        .par_iter_mut()
-        .enumerate()
-        .for_each(|(i, oi)| {
-            let s = i * block_size;
-            let e = n.min(s + block_size);
-            seq_collect_reduce(&inp[s..e], helper, num_buckets, oi);
-        });
+    let block_size = n.div_ceil(num_blocks);
+    // Rounding up may leave fewer nonempty blocks than requested.
+    let num_blocks = n.div_ceil(block_size);
+    let out = tabulate_grained(num_blocks, 1, |i| {
+        let s = i * block_size;
+        let e = n.min(s + block_size);
+        let mut partial = Vec::new();
+        seq_collect_reduce(&inp[s..e], helper, num_buckets, &mut partial);
+        partial
+    });
 
-    // comibine partial results into total result
-    *res = (0..num_buckets)
-        .into_par_iter()
-        .map(|i| {
-            let mut o_val = helper.init();
-            for j in 0..num_blocks {
-                helper.update(&mut o_val, out[j][i]);
-            }
-            o_val
-        }).collect();
+    phase("partial_histograms");
+
+    // Combine partial histograms.
+    *res = tabulate_grained(num_buckets, 1, |i| {
+        let mut o_val = helper.init();
+        for j in 0..num_blocks {
+            helper.update(&mut o_val, out[j][i]);
+        }
+        o_val
+    });
+    phase("combine");
 }
 
 pub fn collect_reduce<T, HEQ>(
@@ -221,12 +241,25 @@ pub fn collect_reduce<T, HEQ>(
     res: &mut Vec<T>
 ) where
     T: PrimInt + Send + Sync + Default,
-    HEQ: RCHashEq<IT=T> + HashEq<IT=T> + Send + Sync + Copy + Clone,
+    HEQ: RCHashEq<IT=T> + HashEq<IT=T> + Send + Sync + Copy + Clone + 'static,
     <HEQ as HashEq>::KT: PrimInt + Default + Send + Sync,
     <HEQ as RCHashEq>::KT: PrimInt + Default + Send + Sync,
 {
-    let mut t = Timer::new("collect reduce"); //t.start();
+    collect_reduce_with_phases(inp, helper, num_buckets, res, |_| {})
+}
 
+pub fn collect_reduce_with_phases<T, HEQ>(
+    inp: &[T],
+    helper: HEQ,
+    num_buckets: usize,
+    res: &mut Vec<T>,
+    mut phase: impl FnMut(&'static str),
+) where
+    T: PrimInt + Send + Sync + Default,
+    HEQ: RCHashEq<IT=T> + HashEq<IT=T> + Send + Sync + Copy + Clone + 'static,
+    <HEQ as HashEq>::KT: PrimInt + Default + Send + Sync,
+    <HEQ as RCHashEq>::KT: PrimInt + Default + Send + Sync,
+{
     let n = inp.len();
 
     let bits = (
@@ -236,36 +269,42 @@ pub fn collect_reduce<T, HEQ>(
     let num_blocks = 1 << bits;
 
     if num_buckets <= 4 * num_blocks || n < CR_SEQ_THR {
-        collect_reduce_few(inp, helper, num_buckets, res);
+        collect_reduce_few_with_phases(inp, helper, num_buckets, res, phase);
         return;
     }
 
     let gb = GetBucket::new(inp, bits, helper);
+    phase("build_buckets");
 
-    let mut b: Vec<T> = maybe_uninit_vec![T::default(); n];
-    let mut tmp: Vec<T> = maybe_uninit_vec![T::default(); n];
+    let mut b = Vec::<T>::with_capacity(n);
+    let mut tmp = Vec::<T>::with_capacity(n);
 
     // first partition into blocks based on hash using a counting sort
     let get_key = |a: T| { gb.op(&a) as DefInt };
     let block_offsets = integer_sort_(
         inp,
-        &mut b,
-        &mut tmp,
+        &mut b.spare_capacity_mut()[..n],
+        &mut tmp.spare_capacity_mut()[..n],
         &get_key,
         bits,
         num_blocks
     );
-    t.next("sort");
+    // SAFETY: The out-of-place sort initialized b. Scratch may be untouched.
+    unsafe { b.set_len(n); }
+    phase("partition");
 
-    // results
-    #[cfg(feature = "AW_safe")]
-    {
+    // Only the built-in u32 histogram has a proven one-partition-per-bin
+    // mapping. Arbitrary safe helpers can change their key or hash on a retry.
+    use std::any::TypeId;
+    use super::group_by::HistHelper;
+    if cfg!(feature = "AW_safe") || TypeId::of::<HEQ>() != TypeId::of::<HistHelper<u32, u32>>() {
         use std::sync::Mutex;
         let sums = (0..num_buckets)
             .into_par_iter()
             .map(|_| Mutex::new(helper.init()))
             .collect::<Vec<_>>();
 
+        phase("init_bins");
         (0..num_blocks).into_par_iter().for_each(|i| {
             let slice =
                 &b[block_offsets[i] as usize..block_offsets[i+1] as usize];
@@ -288,37 +327,34 @@ pub fn collect_reduce<T, HEQ>(
             }
         });
 
+        phase("reduce");
         *res = sums.into_iter().map(|m| m.into_inner().unwrap()).collect();
+        phase("extract_bins");
     }
-    #[cfg(not(feature = "AW_safe"))]
-    {
-        let sums = (0..num_buckets)
-            .into_par_iter()
-            .map(|_| helper.init())
-            .collect::<Vec<_>>();
+    else {
+        let mut sums: Vec<_> = (0..num_buckets)
+            .into_par_iter().map(|_| helper.init()).collect();
+        let base = sums.as_mut_ptr() as usize;
 
+        phase("init_bins");
         (0..num_blocks).into_par_iter().for_each(|i| {
-            let slice =
-                &b[block_offsets[i] as usize..block_offsets[i+1] as usize];
-
-            if i < gb.heavy_hitters {   // heavy hitters with all equal keys
+            let slice = &b[block_offsets[i] as usize..block_offsets[i+1] as usize];
+            // SAFETY: Equal u32 keys always have the same gb.op result,
+            // including heavy hitters. Only this worker can touch the bins
+            // in its partition. Each borrow ends before the next update.
+            if i < gb.heavy_hitters {
                 let k = helper.get_key(slice[0]).to_usize().unwrap();
-                helper.combine(
-                    unsafe { &mut *(sums.as_ptr().add(k) as *mut T) },
-                    slice
-                );
-            } else {    // shared blocks
-                for j in 0..slice.len() {
-                    let k = helper.get_key(slice[j]).to_usize().unwrap();
-                    debug_assert!(k < num_buckets);
-                    helper.update(
-                        unsafe { &mut *(sums.as_ptr().add(k) as *mut T) },
-                        helper.get_val(slice[j])
-                    );
+                assert!(k < num_buckets);
+                helper.combine(unsafe { &mut *(base as *mut T).add(k) }, slice);
+            } else {
+                for &item in slice {
+                    let k = helper.get_key(item).to_usize().unwrap();
+                    assert!(k < num_buckets);
+                    helper.update(unsafe { &mut *(base as *mut T).add(k) }, helper.get_val(item));
                 }
             }
         });
-        t.next("into_tables");
+        phase("reduce");
 
         *res = sums;
     }
@@ -331,7 +367,8 @@ pub trait RCSHashEq {
     type KT;
     type RT;
 
-    fn init(&self, r: &mut Self::RT, inp: Self::IT);
+    /// Construct the complete entry, including its key, on first insertion.
+    fn init(&self, inp: Self::IT) -> Self::RT;
     fn reduce(&self, s: &[Self::IT]) -> Self::RT;
     fn update(&self, r: &mut Self::RT, inp: Self::IT);
 }
@@ -343,43 +380,47 @@ pub fn seq_collect_reduce_sparse<T, R, HEQ>(
 )
 where
     T: Send + Sync + Clone + Copy + Default,
-    R: Send + Sync + Clone + Copy + Default,
+    R: Send + Sync + Copy,
     HEQ: RCSHashEq<IT=T, RT=R> + HashEq<IT=T, RT=R> + Send + Sync,
     <HEQ as HashEq>::KT: Copy + Default + Send + Sync,
     <HEQ as RCSHashEq>::KT: Copy + Default + Send + Sync,
 {
     let table_size = 3 * inp.len() / 2;
     let mut count = 0usize;
-    let mut table: Vec<R> = maybe_uninit_vec![R::default(); table_size];
+    let mut table = Box::<[R]>::new_uninit_slice(table_size);
     let mut flags = vec![false; table_size];
 
     // hash into buckets
-    for j in 0..inp.len() {
-        let key = helper.get_key(inp[j]);
+    for &item in inp {
+        let key = helper.get_key(item);
         let mut k: usize = helper.hash(key) % table_size;
-        while
-            flags[k]
-            && !helper.equal(helper.get_key_from_result(table[k]), key)
-        {
-            k = if k + 1 == table_size { 0 }  else { k + 1 } ;
-        }
+        loop {
+            if !flags[k] {
+                table[k].write(helper.init(item));
+                flags[k] = true;
+                count += 1;
+                break;
+            }
 
-        if flags[k] {
-            helper.update(&mut table[k], inp[j]);
-        } else {
-            flags[k] = true;
-            count+=1;
-            helper.init(&mut table[k], inp[j]);
-            *helper.get_key_mut(&mut table[k]) = helper.get_key(inp[j]);
+            // SAFETY: The flag is set only after the complete entry is written.
+            let entry = unsafe { table[k].assume_init_mut() };
+            if helper.equal(helper.get_key_from_result(*entry), key) {
+                helper.update(entry, item);
+                break;
+            }
+            k = if k + 1 == table_size { 0 } else { k + 1 };
         }
     }
 
     // pack non-empty entries of table into result sequence
-    let mut r: Vec<R> = maybe_uninit_vec![R::default(); count];
-    let mut j = 0usize;
+    let mut r = Vec::with_capacity(count);
     for i in 0..table_size {
-        if flags[i] { r[j] = table[i]; j+=1; }}
-    debug_assert_eq!(j, count);
+        if flags[i] {
+            // SAFETY: Occupied slots remain initialized throughout probing.
+            r.push(unsafe { *table[i].assume_init_ref() });
+        }
+    }
+    debug_assert_eq!(r.len(), count);
 
     *res = r;
 }
@@ -390,17 +431,30 @@ pub fn collect_reduce_sparse<T, R, HEQ>(
     res: &mut Vec<R>
 ) where
     T: Copy + Eq + Send + Sync + Default,
-    R: Copy + Send + Sync + Default,
+    R: Copy + Send + Sync,
     HEQ: RCSHashEq<IT=T, RT=R> + HashEq<IT=T, RT=R> + Send + Sync + Copy + Clone,
     <HEQ as HashEq>::KT: Copy + Default + Send + Sync,
     <HEQ as RCSHashEq>::KT: Copy + Default + Send + Sync,
 {
-    let mut t = Timer::new("collect reduce sparse"); //t.start();
+    collect_reduce_sparse_with_phases(inp, helper, res, |_| {})
+}
 
+pub fn collect_reduce_sparse_with_phases<T, R, HEQ>(
+    inp: &[T],
+    helper: HEQ,
+    res: &mut Vec<R>,
+    mut phase: impl FnMut(&'static str),
+) where
+    T: Copy + Eq + Send + Sync + Default,
+    R: Copy + Send + Sync,
+    HEQ: RCSHashEq<IT=T, RT=R> + HashEq<IT=T, RT=R> + Send + Sync + Copy + Clone,
+    <HEQ as HashEq>::KT: Copy + Default + Send + Sync,
+    <HEQ as RCSHashEq>::KT: Copy + Default + Send + Sync,
+{
     let n = inp.len();
     if n < CRS_SEQ_THR {
         seq_collect_reduce_sparse(&inp, helper, res);
-        t.next("seq_collect");
+        phase("sequential_hash");
         return;
     }
 
@@ -411,33 +465,32 @@ pub fn collect_reduce_sparse<T, R, HEQ>(
     let num_buckets = 1 << bits;
 
     let gb = GetBucket::new(inp, bits, helper);
+    phase("build_buckets");
 
-    let mut b: Vec<T> = maybe_uninit_vec![T::default(); n];
-    #[allow(unused_mut)]
-    let keys: Vec<usize> = (0..n)
-        .into_par_iter()
-        .map(|i| gb.op(&inp[i]))
-        .collect();
-    let (bucket_offsets, _) = count_sort(inp, &mut b, &keys, num_buckets, 1.0);
-    t.next("integer sort");
+    let mut b = Vec::<T>::with_capacity(n);
+    let keys = delayed_tabulate(n, |i| gb.op(&inp[i]));
+    let (bucket_offsets, skipped) = count_sort(
+        inp, &mut b.spare_capacity_mut()[..n], &keys, num_buckets, 1.0);
+    assert!(!skipped);
+    // SAFETY: The completed scatter initialized all n partition entries.
+    unsafe { b.set_len(n); }
+    phase("partition");
 
     let heavy_cutoff = gb.heavy_hitters;
-    let tables: Vec<Vec<R>> = (0..num_buckets)
-        .into_par_iter()
-        .map(|i| {
-            let block =
-                &b[bucket_offsets[i] as usize..bucket_offsets[i+1] as usize];
-            if i < heavy_cutoff {
-                vec![helper.reduce(block)]
-            } else {
-                let mut r = vec![];
-                seq_collect_reduce_sparse(&block, helper, &mut r);
-                r
-            }
-        }).collect();
-    t.next("block hash");
+    let tables = tabulate_grained(num_buckets, 1, |i| {
+        let block =
+            &b[bucket_offsets[i] as usize..bucket_offsets[i+1] as usize];
+        if i < heavy_cutoff {
+            vec![helper.reduce(block)]
+        } else {
+            let mut r = vec![];
+            seq_collect_reduce_sparse(&block, helper, &mut r);
+            r
+        }
+    });
+    phase("block_hash");
 
     // flatten the results
-    flatten_by_val(&tables, res);
-    t.next("flatten");
+    flatten_by_val(tables, res);
+    phase("flatten");
 }

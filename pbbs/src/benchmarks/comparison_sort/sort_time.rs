@@ -31,7 +31,7 @@
 #[path ="mod.rs"] mod comparison_sort;
 
 use std::time::Duration;
-use io::{read_file_to_vec, write_slice_to_file_seq};
+use io::{integer_tokens, parse_integers, write_slice_to_file_seq};
 
 
 define_args!(
@@ -59,6 +59,7 @@ pub fn run<T, F>(
     T: Copy + Send + Sync + Default,
     F: Fn(T, T) -> bool + Copy + Send + Sync,
 {
+    let delay = Duration::from_secs(2);
     let f = match alg {
         Algs::MERGE     => comparison_sort::merge_sort::comp_sort,
         Algs::QUICK     => comparison_sort::quick_sort::comp_sort,
@@ -68,19 +69,18 @@ pub fn run<T, F>(
         Algs::RAYON     => comparison_sort::rayon::comp_sort,
     };
 
-    let mut r = parlay::maybe_uninit_vec![T::default(); inp.len()];
-    let r_clone = unsafe { (&mut r[..] as *mut [T]).as_mut().unwrap() };
-
-    let mean = time_loop(
+    // In-place algorithms need an unsorted copy before the timer starts.
+    time_loop::time_loop_with_setup(
         "sort",
         rounds,
-        Duration::new(1, 0),
-        || { r_clone.copy_from_slice(inp); },
-        || { f(&mut r, less, stable) },
-        || {}
-    );
-
-    (r, mean)
+        delay,
+        || io::copy_input(inp),
+        |data| {
+            f(data, less, stable);
+            std::mem::take(data)
+        },
+        || {},
+    )
 }
 
 fn main() {
@@ -88,10 +88,9 @@ fn main() {
 
     let args = Args::parse();
 
-    let arr: Vec<i32> = read_file_to_vec(
-        &args.ifname,
-        Some { 0: |w: &[&str]| {debug_assert_eq!(w[0], "sequenceInt")} }
-    );
+    let text = std::fs::read_to_string(&args.ifname).expect("cannot read input file");
+    let tokens = integer_tokens(&text);
+    let arr: Vec<i32> = parse_integers(&tokens);
 
     let less = |a: i32, b: i32| a < b;
 

@@ -31,8 +31,17 @@ const SERIAL_QS_TR: usize = 1 << 8;
 
 fn base_case<T>(inp: &[T]) -> bool {
     let n = inp.len();
-    let large = size_of::<T>() > 8;
+    let large = size_of::<*const T>() > 8;
     if large { n < 16 } else { n < 24 }
+}
+
+// An explicit Copy temporary avoids stack traffic for u128 suffix keys.
+#[inline(always)]
+#[allow(clippy::manual_swap)]
+fn copy_swap<T: Copy>(a: &mut [T], i: usize, j: usize) {
+    let tmp = a[i];
+    a[i] = a[j];
+    a[j] = tmp;
 }
 
 /// Simple serial insertion sort
@@ -44,21 +53,23 @@ where
     for i in 1..inp.len() {
         let mut j = i;
         while j > 0 && less(inp[j], inp[j-1]) {
-            inp.swap(j, j-1);
+            copy_swap(inp, j, j - 1);
             j-=1;
         }
     }
 }
 
-/// sorts 5 elements taken at even stride and puts them at the front
+/// Sorts five sampled elements and puts them at the front.
 fn sort5<T, F>(inp: &mut [T], less: F)
 where
     T: Copy,
     F: Fn(T, T) -> bool,
 {
     let size = 5;
-    let m = inp.len() / (size + 1);
-    for l in 0..size { inp.swap(l, m * (l+1)); }
+    for i in 0..size {
+        let j = i + crate::utilities::hash64(i as u64) as usize % (inp.len() - i);
+        copy_swap(inp, i, j);
+    }
     insertion_sort(&mut inp[..size], less);
 }
 
@@ -76,7 +87,8 @@ where
 
     // Use A[1] and A[3] as the pivots. Move them to
     // the front so that A[0] and A[1] are the pivots
-    inp.swap(0, 1); inp.swap(1, 3);
+    copy_swap(inp, 0, 1);
+    copy_swap(inp, 1, 3);
     let (p1, p2) = (inp[0], inp[1]);
     let pivots_equal = !less(p1, p2);
 
@@ -94,12 +106,12 @@ where
     //  between mi and ri are unprocessed
     while mi <= ri {
         if less(inp[mi], p1) {
-            inp.swap(mi, li);
+            copy_swap(inp, mi, li);
             li+=1;
         } else if less(p2, inp[mi]) {
-            inp.swap(mi, ri);
+            copy_swap(inp, mi, ri);
             if less(inp[mi], p1) {
-                inp.swap(li, mi);
+                copy_swap(inp, li, mi);
                 li+=1;
             }
             ri-=1;
@@ -110,7 +122,9 @@ where
 
     // Swap the pivots into position
     li-=2;
-    inp.swap(1, li+1); inp.swap(0, li); inp.swap(li+1, ri);
+    copy_swap(inp, 1, li + 1);
+    copy_swap(inp, 0, li);
+    copy_swap(inp, li + 1, ri);
     (li, mi, pivots_equal)
 }
 
@@ -130,7 +144,7 @@ where
         n = l;
     }
 
-    insertion_sort(inp, less);
+    insertion_sort(&mut inp[..n], less);
 }
 
 /// Parallel quick sort

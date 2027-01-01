@@ -1,4 +1,4 @@
-use rayon::prelude::*;
+use parlay::internal::sequence_ops::reduce_by;
 // ============================================================================
 // This code is part of RPB.
 // ----------------------------------------------------------------------------
@@ -26,60 +26,29 @@ use rayon::prelude::*;
 // ============================================================================
 
 
-use crate::DefChar;
-
-#[cfg(not(any(feature = "AW_safe", feature = "sng_ind_atomic")))]
-use crate::{DefInt, lcp::lcp, suffix_array::suffix_array};
-#[cfg(any(feature = "AW_safe", feature = "sng_ind_atomic"))]
-use crate::{ORDER, DefAtomInt, lcp::atomic_lcp, suffix_array::atomic_suffix_array};
+use crate::{DefChar, lcp::lcp, suffix_array::suffix_array};
 
 type Result = (usize, usize, usize);
 
-#[cfg(not(any(feature = "AW_safe", feature = "sng_ind_atomic")))]
 pub fn lrs(s: &[DefChar]) -> Result {
-    let mut t = parlay::Timer::new("lrs"); //t.start();
+    let mut t = crate::time_loop::diagnostics::PhaseTimer::new();
 
-    let mut sa: Vec<DefInt> = parlay::maybe_uninit_vec![
-        DefInt::default(); s.len()];
-    suffix_array(s, &mut sa);
-    t.next("suffix array");
+    if s.len() < 2 { return (0, 0, 0); }
+    let sa = suffix_array(s);
+    t.next("suffix_array");
 
-    let lcps = lcp(s, &sa);
+    // SAFETY: suffix_array produced the ordered permutation for this input.
+    let lcps = unsafe { lcp(s, &sa) };
     t.next("lcps");
 
-    let idx = (&lcps).into_par_iter().enumerate().reduce(
-        || (0, &0),
-        |a, b| if a.1 < b.1 { b } else { a }
-    ).0;
-    t.next("max element");
-
-    (lcps[idx] as usize, sa[idx] as usize, sa[idx+1] as usize)
-}
-
-#[cfg(any(feature = "AW_safe", feature = "sng_ind_atomic"))]
-pub fn lrs(s: &[DefChar]) -> Result {
-    let mut t = parlay::Timer::new("lrs"); //t.start();
-
-    let mut sa: Vec<_> = (0..s.len())
-        .into_par_iter()
-        .map(|_| DefAtomInt::default())
-        .collect();
-    atomic_suffix_array(s, &mut sa);
-    t.next("suffix array");
-
-    let lcps = atomic_lcp(s, &sa);
-    t.next("lcps");
-
-    let dummy = DefAtomInt::default();
-    let idx = (&lcps).into_par_iter().enumerate().reduce(
-        || (0, &dummy),
-        |a, b| if a.1.load(ORDER) < b.1.load(ORDER) { b } else { a }
-    ).0;
-    t.next("max element");
+    let idx = reduce_by(lcps.len(), |i| i, |a, b| {
+        if lcps[a] < lcps[b] { b } else { a }
+    });
+    t.next("max_element");
 
     (
-        lcps[idx].load(ORDER) as usize,
-        sa[idx].load(crate::ORDER) as usize,
-        sa[idx+1].load(crate::ORDER) as usize
+        lcps[idx] as usize,
+        sa[idx] as usize,
+        sa[idx+1] as usize
     )
 }

@@ -28,12 +28,40 @@ use std::ops::Range;
 use std::cmp::{min, max};
 use std::sync::atomic::AtomicU32;
 use rayon::prelude::*;
-use enhanced_rayon::prelude::*;
-use parlay::maybe_uninit_vec;
 use parlay::utilities::write_min;
-use crate::ORDER;
+use std::sync::atomic::Ordering::SeqCst;
 
 
+
+/// Storage shared by speculative callbacks. Reserve and commit run in
+/// separate phases. Callers must establish disjointness within each phase.
+pub(super) struct PhaseArray<'a, T> {
+    ptr: *mut T,
+    len: usize,
+    _borrow: std::marker::PhantomData<&'a mut [T]>,
+}
+
+// SAFETY: The exclusive borrow lasts through the callbacks and all access
+// requires a separate proof of non-conflict for the selected element.
+unsafe impl<T: Send + Sync> Sync for PhaseArray<'_, T> {}
+
+impl<'a, T: Copy> PhaseArray<'a, T> {
+    pub(super) fn new(data: &'a mut [T]) -> Self {
+        Self { ptr: data.as_mut_ptr(), len: data.len(), _borrow: std::marker::PhantomData }
+    }
+
+    /// SAFETY: No worker can write this element during the read.
+    pub(super) unsafe fn read(&self, i: usize) -> T {
+        assert!(i < self.len);
+        unsafe { self.ptr.add(i).read() }
+    }
+
+    /// SAFETY: The caller has exclusive access to this element for the callback.
+    pub(super) unsafe fn update<R>(&self, i: usize, f: impl FnOnce(&mut T) -> R) -> R {
+        assert!(i < self.len);
+        unsafe { f(&mut *self.ptr.add(i)) }
+    }
+}
 
 pub struct Reservation(AtomicU32);
 
@@ -49,7 +77,7 @@ impl Reservation {
     }
 
     pub fn get(&self) -> u32 {
-        self.0.load(ORDER)
+        self.0.load(SeqCst)
     }
 
     pub fn reserve(&self, i: u32) -> bool {
@@ -57,20 +85,20 @@ impl Reservation {
     }
 
     pub fn reserved(&self) -> bool {
-        self.0.load(ORDER) < Self::MAX_IDX
+        self.0.load(SeqCst) < Self::MAX_IDX
     }
 
     pub fn reset(&self) {
-        self.0.store(Self::MAX_IDX, ORDER)
+        self.0.store(Self::MAX_IDX, SeqCst)
     }
 
     pub fn check(&self, i: u32) -> bool {
-        self.0.load(ORDER) == i
+        self.0.load(SeqCst) == i
     }
 
     pub fn check_reset(&self, i: u32) -> bool {
-        if self.0.load(ORDER) == i {
-            self.0.store(Self::MAX_IDX, ORDER); true
+        if self.0.load(SeqCst) == i {
+            self.0.store(Self::MAX_IDX, SeqCst); true
         } else {
             false
         }
@@ -83,8 +111,6 @@ pub trait SpecFor<T, F> {
         reserve: T,
         commit: F,
         granularity: usize,
-        rcs: Option<usize>,
-        ccs: Option<usize>
     ) -> Result<usize, String> where
         T: Fn(usize) -> bool + Send + Sync,
         F: Fn(usize) -> bool + Send + Sync;
@@ -96,75 +122,79 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
         reserve: T,
         commit: F,
         granularity: usize,
-        rcs: Option<usize>,
-        ccs: Option<usize>
     ) -> Result<usize, String> where
         T: Fn(usize) -> bool + Send + Sync,
         F: Fn(usize) -> bool + Send + Sync,
     {
         // initialization:
         let (s, e) = (self.start, self.end);
-        let _max_tries = 100 + 200 * granularity;
+        // u32::MAX is the unreserved sentinel, so all IDs must be smaller.
+        if e > u32::MAX as usize {
+            return Err("speculative range exceeds 32-bit IDs".to_string());
+        }
+        let max_tries = 100 + 200 * granularity;
         let max_round_size = (e - s) / granularity + 1;
-        let mut current_round_size = max_round_size / 4;
+        let mut current_round_size = (max_round_size / 4).max(1);
         let (
-            mut _round,
+            mut round,
             mut number_keep,
             mut total_processed,
             mut number_done
         ) = (0usize, 0usize, 0usize, s);
-        let r_chunk_size = rcs.unwrap_or(granularity);
-        let c_chunk_size = ccs.unwrap_or(granularity);
 
-        let mut i_hold = Vec::<usize>::new();
-        let mut idxs = maybe_uninit_vec![0usize; max_round_size];
-        let mut keep = maybe_uninit_vec![false; max_round_size];
+        let mut i_hold = Vec::<u32>::new();
+        let mut idxs = Vec::<u32>::with_capacity(max_round_size);
+        let mut keep = Vec::<bool>::with_capacity(max_round_size);
 
         // main loop:
         while number_done < e {
-            // if round > max_tries {
-            //     return Err("Too many iterations.".to_string());
-            // } else { round += 1; }
+            if round > max_tries {
+                return Err("too many iterations.".to_string());
+            } else { round += 1; }
             let size = min(current_round_size, e - number_done);
             total_processed += size;
 
-            // reserve
-            idxs[..size]
+            // Reuse the allocation, initializing only this round's active prefix.
+            idxs.clear();
+            keep.clear();
+            idxs.spare_capacity_mut()[..size]
                 .par_iter_mut()
-                .zip(keep[..size].par_iter_mut())
-                .with_gran(r_chunk_size)
+                .zip(keep.spare_capacity_mut()[..size].par_iter_mut())
                 .enumerate()
                 .for_each(|(i, (ii, ki))| {
-                    *ii = if i < number_keep { i_hold[i] }
-                        else { number_done + i };
-                    *ki = reserve(*ii);
+                    let idx = if i < number_keep { i_hold[i] }
+                        else { (number_done + i) as u32 };
+                    ii.write(idx);
+                    ki.write(reserve(idx as usize));
                 });
 
+            // SAFETY: Reserve wrote both slots at every index in 0..size.
+            unsafe {
+                idxs.set_len(size);
+                keep.set_len(size);
+            }
+
             // commit
-            keep[..size]
+            keep
                 .par_iter_mut()
-                .with_gran(c_chunk_size)
                 .enumerate()
                 .for_each(|(i, ki)| {
-                    if *ki { *ki = !commit(idxs[i]); }
+                    if *ki { *ki = !commit(idxs[i] as usize); }
                 });
 
             // keep iterations that failed for next round
-            parlay::primitives::pack(
-                &idxs[..size],
-                &keep[..size],
-                &mut i_hold
-            );
+            parlay::primitives::pack(&idxs, &keep, &mut i_hold);
             number_keep = i_hold.len();
             number_done = number_done + size - number_keep;
 
             // adjust round size based on the number of failed attempts
-            if (number_keep as f32 / size as f32) > 0.2 {
+            let retry_ratio = f64::from(number_keep as f32 / size as f32);
+            if retry_ratio > 0.2 {
                 current_round_size = max(
                     current_round_size / 2,
                     max(max_round_size/64 + 1, number_keep)
                 );
-            } else if (number_keep as f32 / size as f32) < 0.1 {
+            } else if retry_ratio < 0.1 {
                 current_round_size = min(
                     current_round_size * 2,
                     max_round_size
@@ -175,6 +205,8 @@ impl<T, F> SpecFor<T, F> for Range<usize> {
     }
 }
 
+use crate::time_loop::diagnostics::{progress, PhaseTimer};
+
 pub trait StatefulSpecFor<T, F, S> {
     fn stateful_spec_for(
         &self,
@@ -182,8 +214,7 @@ pub trait StatefulSpecFor<T, F, S> {
         commit: F,
         state: S,
         granularity: usize,
-        rcs: Option<usize>,
-        ccs: Option<usize>
+        timer: Option<PhaseTimer>,
     ) -> Result<usize, String>
     where
         T: Fn(usize, &mut S) -> bool + Send + Sync,
@@ -198,8 +229,7 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
         commit: F,
         _st: S,
         granularity: usize,
-        rcs: Option<usize>,
-        ccs: Option<usize>
+        mut timer: Option<PhaseTimer>,
     ) -> Result<usize, String>
     where
         T: Fn(usize, &mut S)->bool + Send + Sync,
@@ -208,23 +238,27 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
     {
         // initialization:
         let (s, e) = (self.start, self.end);
+        // u32::MAX is the unreserved sentinel, so all IDs must be smaller.
+        if e > u32::MAX as usize {
+            return Err("speculative range exceeds 32-bit IDs".to_string());
+        }
         let max_tries = 100 + 200 * granularity;
         let max_round_size = (e-s) / granularity + 1;
-        let mut current_round_size = max_round_size / 4;
+        let mut current_round_size = (max_round_size / 4).max(1);
         let (
             mut round,
             mut number_keep,
             mut total_processed,
             mut number_done
         ) = (0usize, 0usize, 0usize, s);
-        let r_chunk_size = rcs.unwrap_or(granularity);
-        let c_chunk_size = ccs.unwrap_or(granularity);
 
-        let mut i_hold = Vec::<usize>::new();
-        let mut idxs = maybe_uninit_vec![0usize; max_round_size];
-        let mut keep = maybe_uninit_vec![false; max_round_size];
-        let mut state = maybe_uninit_vec![_st; max_round_size];
+        let mut i_hold = Vec::<u32>::new();
+        let mut idxs = Vec::<u32>::with_capacity(max_round_size);
+        let mut keep = Vec::<bool>::with_capacity(max_round_size);
+        let mut state: Vec<_> = (0..max_round_size).into_par_iter()
+            .map(|_| _st.clone()).collect();
 
+        if let Some(t) = &mut timer { t.next("initialization"); }
         // main loop:
         while number_done < e {
             if round > max_tries {
@@ -233,52 +267,62 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
             let size = min(current_round_size, e - number_done);
             total_processed += size;
 
-            // reserve
+            // Reuse the allocation, initializing only this round's active prefix.
+            idxs.clear();
+            keep.clear();
             (
-                &mut idxs[..size],
-                &mut keep[..size],
+                &mut idxs.spare_capacity_mut()[..size],
+                &mut keep.spare_capacity_mut()[..size],
                 &mut state[..size]
             )
                 .into_par_iter()
-                .with_gran(r_chunk_size)
                 .enumerate()
                 .for_each(
                     |(i, (ii, ki, si))| {
-                        *ii = if i < number_keep { i_hold[i] }
-                            else { number_done + i };
-                        *ki = reserve(*ii, si);
+                        let idx = if i < number_keep { i_hold[i] }
+                            else { (number_done + i) as u32 };
+                        ii.write(idx);
+                        ki.write(reserve(idx as usize, si));
                     });
 
+            // SAFETY: Reserve wrote both slots at every index in 0..size.
+            unsafe {
+                idxs.set_len(size);
+                keep.set_len(size);
+            }
+
+            if let Some(t) = &mut timer { t.next("reserve"); }
             // commit
             (
-                &mut keep[..size],
+                &mut keep[..],
                 &mut state[..size]
             )
                 .into_par_iter()
-                .with_min_len(c_chunk_size)
-                .with_max_len(c_chunk_size)
                 .enumerate()
                 .for_each(
                     |(i, (ki, si))| {
-                        if *ki { *ki = !commit(idxs[i], si); }
+                        if *ki { *ki = !commit(idxs[i] as usize, si); }
                     });
 
+            if let Some(t) = &mut timer { t.next("commit"); }
             // keep iterations that failed for next round
-            parlay::primitives::pack(
-                &idxs[..size],
-                &keep[..size],
-                &mut i_hold
-            );
+            parlay::primitives::pack(&idxs, &keep, &mut i_hold);
+            if let Some(t) = &mut timer { t.next("pack"); }
             number_keep = i_hold.len();
+            if timer.is_some() {
+                progress("round_size", size);
+                progress("round_retries", number_keep);
+            }
             number_done = number_done + size - number_keep;
 
             // adjust round size based on number of failed attempts
-            if (number_keep as f32 / size as f32) > 0.2 {
+            let retry_ratio = f64::from(number_keep as f32 / size as f32);
+            if retry_ratio > 0.2 {
                 current_round_size = max(
                     current_round_size / 2,
                     max(max_round_size/64 + 1, number_keep)
                 );
-            } else if (number_keep as f32 / size as f32) < 0.1 {
+            } else if retry_ratio < 0.1 {
                 current_round_size = min(
                     current_round_size * 2,
                     max_round_size
@@ -286,6 +330,11 @@ impl<T, F, S> StatefulSpecFor<T, F, S> for Range<usize> {
             }
         }
 
+        if timer.is_some() {
+            progress("rounds", round);
+            progress("processed", total_processed);
+            progress("retries", total_processed - (e - s));
+        }
         Ok(total_processed)
     }
 }

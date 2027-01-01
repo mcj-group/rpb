@@ -49,22 +49,14 @@ define_algs!(
 );
 
 pub fn run(alg: Algs, rounds: usize, g: Graph) -> (Vec<u8>, Duration) {
+    let delay = Duration::from_secs(1);
     let mis = match alg {
         Algs::SERIAL => serial_mis::maximal_independent_set,
         Algs::RUSTINC => rusty_incremental_mis::maximal_independent_set,
     };
-
-    let mut r = vec![];
-
-    let mean = time_loop(
-        "mis",
-        rounds,
-        Duration::new(1, 0),
-        || {},
-        || { r = mis(&g); },
-        || {}
-    );
-    (r, mean)
+    drop(mis(&g));
+    time_loop::diagnostics::finish("mis", 0);
+    time_loop("mis", rounds, delay, || mis(&g))
 }
 
 fn main() {
