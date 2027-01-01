@@ -85,7 +85,8 @@ pub fn run(alg: Algs, rounds: usize, buckets: usize, arr: &[u32]) -> (Vec<u32>, 
 fn main() {
     init!();
     let args = Args::parse();
-    let arr = read_file_to_vec(&args.ifname, "sequenceInt");
+    let input: Vec<u32> = read_file_to_vec(&args.ifname, "sequenceInt");
+    let arr = input.clone();
     let (r, d) = run(args.algorithm, args.rounds, args.buckets, &arr);
 
     finalize!(

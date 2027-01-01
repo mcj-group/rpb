@@ -59,7 +59,8 @@ pub fn run(
 fn main() {
     init!();
     let args = Args::parse();
-    let arr = chars_from_file(&args.ifname, false).unwrap();
+    let bytes = chars_from_file(&args.ifname, false).unwrap();
+    let arr = io::copy_bytes(&bytes);
     let ((len, loc1, loc2), d) = run(args.algorithm, args.rounds, &arr);
 
     let out = format!("len:{len}\tloc1:{loc1}\tloc2:{loc2}");

@@ -62,7 +62,7 @@ fn main() {
 
     let args = Args::parse();
     let g = read_edge_array_from_file(&args.ifname);
-    let (r, d) = run(args.algorithm, args.rounds, g);
+    let (r, d) = run(args.algorithm, args.rounds, g.clone());
 
     finalize!(
         args,

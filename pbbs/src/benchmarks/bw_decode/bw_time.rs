@@ -53,7 +53,8 @@ pub fn run(alg: Algs, rounds: usize, inp: &[DefChar]) -> (Vec<DefChar>, Duration
 fn main() {
     init!();
     let args = Args::parse();
-    let arr = chars_from_file(&args.ifname, false).unwrap();
+    let bytes = chars_from_file(&args.ifname, false).unwrap();
+    let arr = io::copy_bytes(&bytes);
 
     let encoded = bw_encode(&arr);
 

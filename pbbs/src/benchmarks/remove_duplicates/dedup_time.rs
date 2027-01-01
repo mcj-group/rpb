@@ -32,7 +32,7 @@ use std::time::Duration;
 #[path ="../../common/io.rs"] mod io;
 
 use dedup::parlay_hash;
-use io::{read_file_to_vec, write_slice_to_file_seq};
+use io::{integer_tokens, parse_integers, write_slice_to_file_seq};
 
 define_args!(Algs::PARHASH);
 define_algs!((PARHASH, "parhash"));
@@ -54,7 +54,9 @@ pub fn run(alg: Algs, rounds: usize, arr: &[i32]) -> (Vec<i32>, Duration) {
 fn main() {
     init!();
     let args = Args::parse();
-    let arr = read_file_to_vec(&args.ifname, "sequenceInt");
+    let text = std::fs::read_to_string(&args.ifname).expect("cannot read input file");
+    let tokens = integer_tokens(&text);
+    let arr = parse_integers(&tokens);
     let (r, d) = run(args.algorithm, args.rounds, &arr);
 
     finalize!(

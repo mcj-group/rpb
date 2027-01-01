@@ -71,6 +71,7 @@ impl std::fmt::Debug for ParseEdgeError {
     }
 }
 
+#[derive(Clone)]
 pub struct EdgeArray {
     pub es: Vec<Edge>,
     pub num_rows: usize,

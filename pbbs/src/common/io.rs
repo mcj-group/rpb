@@ -87,6 +87,27 @@ where
     lines.map(|line| line.trim().parse().expect("invalid integer record")).collect()
 }
 
+#[allow(dead_code)]
+pub(crate) fn integer_tokens(text: &str) -> Vec<&str> {
+    let (header, body) = text.split_once('\n').unwrap_or((text, ""));
+    assert_eq!(header.trim(), "sequenceInt", "invalid input header");
+    body.par_lines().map(str::trim).collect()
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_integers<T>(tokens: &[&str]) -> Vec<T>
+where
+    T: std::str::FromStr + Send,
+    T::Err: std::fmt::Debug,
+{
+    tokens.par_iter().map(|s| s.parse().expect("invalid integer record")).collect()
+}
+
+#[allow(dead_code)]
+pub(crate) fn copy_bytes(bytes: &[u8]) -> Vec<u8> {
+    bytes.par_iter().cloned().collect()
+}
+
 /// Parse each PBBS record once. Filtering parse results would silently drop
 /// malformed records and force a second parse when gathering ERI survivors.
 #[allow(dead_code)]

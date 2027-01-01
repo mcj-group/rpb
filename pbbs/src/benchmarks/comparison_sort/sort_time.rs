@@ -31,7 +31,7 @@
 #[path ="mod.rs"] mod comparison_sort;
 
 use std::time::Duration;
-use io::{read_file_to_vec, write_slice_to_file_seq};
+use io::{integer_tokens, parse_integers, write_slice_to_file_seq};
 
 
 define_args!(
@@ -88,7 +88,9 @@ fn main() {
 
     let args = Args::parse();
 
-    let arr: Vec<i32> = read_file_to_vec(&args.ifname, "sequenceInt");
+    let text = std::fs::read_to_string(&args.ifname).expect("cannot read input file");
+    let tokens = integer_tokens(&text);
+    let arr: Vec<i32> = parse_integers(&tokens);
 
     let less = |a: i32, b: i32| a < b;
 

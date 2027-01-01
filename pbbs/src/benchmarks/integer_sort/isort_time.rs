@@ -31,7 +31,7 @@
 #[path ="../../common/io.rs"] mod io;
 
 use std::time::Duration;
-use io::{read_file_to_vec, write_slice_to_file_seq};
+use io::{integer_tokens, parse_integers, write_slice_to_file_seq};
 
 define_args!(
     Algs::PARRADIX,
@@ -66,7 +66,10 @@ fn main() {
     init!();
 
     let args = Args::parse();
-    let arr = read_file_to_vec(&args.ifname, "sequenceInt");
+    let text = std::fs::read_to_string(&args.ifname).expect("cannot read input file");
+    let tokens = integer_tokens(&text);
+    let tokens = tokens.clone();
+    let arr = parse_integers(&tokens);
     let (r, d) = run(args.algorithm, args.rounds, &arr, args.bits);
 
     finalize!(
